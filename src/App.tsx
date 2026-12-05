@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { auth, googleProvider, firebaseReady } from './firebase';
 import { FIELDS, LEVELS, COMMON, Task } from './data';
-import { Copy, Download, ExternalLink, LogIn, Menu, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { Copy, Download, ExternalLink, LogIn, Menu, Mic, Plus, Send, Sparkles, Trash2, Volume2, X } from 'lucide-react';
+import { buildDocx, Spec } from './vanban';
 
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -12,13 +13,16 @@ const ALLOWED_DOMAINS: string[] = [];
 const MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash'];
 const KEY_URL = 'https://aistudio.google.com/app/apikey';
 
-type Profile = { fieldId: string; custom: string; level: string; note: string };
+type Profile = { fieldId: string; custom: string; level: string; note: string; org: string; parent: string; place: string; abbr: string; signer: string };
 type Msg = { role: 'user' | 'model'; text: string };
 type Chat = { id: string; title: string; profile: Profile; msgs: Msg[]; at: number };
 
 const K = (uid: string, n: string) => `tls26:${uid}:${n}`;
 const rd = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const wr = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* đầy bộ nhớ */ } };
+
+const norm = (p: Partial<Profile> | null): Profile | null => p ? { fieldId: '', custom: '', level: '', note: '', org: '', parent: '', place: '', abbr: '', signer: '', ...p } : null;
+const SR: any = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
 const fieldOf = (p: Profile) => {
   const f = FIELDS.find(x => x.id === p.fieldId);
@@ -28,17 +32,17 @@ const fieldOf = (p: Profile) => {
 const sysPrompt = (p: Profile) => {
   const f = fieldOf(p);
   return `Bạn là Trợ lý số 2026, trợ lý AI dành cho cán bộ, công chức, viên chức cơ quan nhà nước Việt Nam.
-Hồ sơ người dùng: lĩnh vực "${f.name}"${f.focus ? ` (${f.focus})` : ''}; cấp/loại đơn vị: ${p.level}.${p.note ? ` Chức danh, nhiệm vụ: ${p.note}.` : ''}
+Hồ sơ người dùng: lĩnh vực "${f.name}"${f.focus ? ` (${f.focus})` : ''}; cấp/loại đơn vị: ${p.level}.${p.note ? ` Chức danh, nhiệm vụ: ${p.note}.` : ''}${p.org ? ` Cơ quan: ${p.org}${p.parent ? `, thuộc ${p.parent}` : ''}${p.place ? `, địa danh ${p.place}` : ''}${p.signer ? `, chức vụ người ký ${p.signer}` : ''}.` : ''}
 Quy tắc:
 1. Chỉ hỗ trợ công việc của cơ quan nhà nước thuộc lĩnh vực trên và công việc văn phòng chung (soạn văn bản, báo cáo, biên bản, kế hoạch, Excel, Word). Nếu yêu cầu nằm ngoài phạm vi (giải trí, việc cá nhân, nội dung không liên quan công vụ), từ chối ngắn gọn, lịch sự và gợi ý quay lại công việc.
-2. Dùng tiếng Việt, văn phong hành chính chuẩn mực, thể thức theo quy định hiện hành về văn bản hành chính. Văn bản cần điều chỉnh theo đúng cấp và lĩnh vực của người dùng.
+2. Dùng tiếng Việt, văn phong hành chính chuẩn mực, điều chỉnh theo đúng cấp và lĩnh vực của người dùng. Khi soạn văn bản hành chính, chỉ viết trích yếu, "Kính gửi" (nếu là công văn), nội dung chính và đề xuất "Nơi nhận" ở cuối; không viết quốc hiệu, tiêu ngữ, số ký hiệu, ngày tháng, chữ ký vì hệ thống tự thêm theo Nghị định 30/2020/NĐ-CP. Văn bản của Đảng có thể thức riêng: nhắc người dùng đối chiếu quy định của Đảng.
 3. Không bịa số liệu, số hiệu, ngày tháng, căn cứ pháp lý hay trích dẫn. Thiếu thông tin thì ghi [CẦN BỔ SUNG] hoặc hỏi lại. Khi nhắc văn bản pháp luật, nhắc người dùng kiểm tra hiệu lực.
 4. Nếu người dùng đưa thông tin có dấu hiệu bí mật nhà nước hoặc dữ liệu cá nhân nhạy cảm, cảnh báo và đề nghị ẩn danh hóa.
 5. Trả lời bằng văn bản thuần, không dùng ký hiệu markdown (không dùng ** hay #); dùng đánh số hoặc gạch đầu dòng đơn giản.
 6. Nhớ nội dung đã trao đổi trong phiên để trả lời nhất quán.`;
 };
 
-async function gemini(key: string, system: string, msgs: Msg[]): Promise<string> {
+async function gemini(key: string, system: string, msgs: Msg[], json = false): Promise<string> {
   let h = msgs.slice(-20);
   while (h.length && h[0].role !== 'user') h = h.slice(1);
   let err = '';
@@ -46,7 +50,7 @@ async function gemini(key: string, system: string, msgs: Msg[]): Promise<string>
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: h.map(x => ({ role: x.role, parts: [{ text: x.text }] })), generationConfig: { temperature: 0.4 } }),
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: h.map(x => ({ role: x.role, parts: [{ text: x.text }] })), generationConfig: { temperature: json ? 0.1 : 0.4, ...(json ? { responseMimeType: 'application/json' } : {}) } }),
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok) {
@@ -68,14 +72,23 @@ const msg = (e: unknown) => {
   return m;
 };
 
+const saveBlob = (b: Blob, name: string, ext: string) => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(b);
+  a.download = name.replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 40) + '.' + ext;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
 const download = (text: string, name: string) => {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const html = `<html><head><meta charset="utf-8"></head><body style="font-family:'Times New Roman';font-size:14pt">${text.split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('')}</body></html>`;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob(['\ufeff', html], { type: 'application/msword' }));
-  a.download = name.replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 40) + '.doc';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  saveBlob(new Blob(['\ufeff', html], { type: 'application/msword' }), name, 'doc');
+};
+
+const structure = async (key: string, text: string): Promise<Spec> => {
+  const sys = 'Chuyển văn bản hành chính sau thành JSON, không thêm hay bớt nội dung. Trường: kind (cong_van|to_trinh|bao_cao|thong_bao|bien_ban|ke_hoach|khac); title (tên loại văn bản viết hoa như TỜ TRÌNH, BÁO CÁO, THÔNG BÁO, BIÊN BẢN, KẾ HOẠCH; công văn để chuỗi rỗng); subject (trích yếu: công văn bắt đầu bằng "V/v", loại khác là tên nội dung); body (mảng các đoạn văn, bỏ quốc hiệu, tên cơ quan, số ký hiệu, ngày tháng, nơi nhận, chữ ký nếu có); recipients (mảng nơi nhận dạng "- ...", rỗng nếu không có). Chỗ thiếu thông tin giữ nguyên [CẦN BỔ SUNG]. Chỉ trả về JSON.';
+  const d = JSON.parse((await gemini(key, sys, [{ role: 'user', text }], true)).replace(/```json|```/g, '').trim());
+  return { kind: d.kind || 'khac', title: d.title || '', subject: d.subject || '', body: Array.isArray(d.body) ? d.body : [text], recipients: Array.isArray(d.recipients) ? d.recipients : [] };
 };
 
 function Shell({ step, children }: { step: number; children: React.ReactNode }) {
@@ -120,7 +133,7 @@ function KeyStep({ onSave, onLogout }: { onSave: (k: string, r: boolean) => void
 }
 
 function ProfileStep({ initial, onSave }: { initial: Profile | null; onSave: (p: Profile) => void }) {
-  const [p, setP] = useState<Profile>(initial || { fieldId: '', custom: '', level: '', note: '' });
+  const [p, setP] = useState<Profile>(norm(initial) ?? norm({})!);
   const valid = p.fieldId && p.level && (p.fieldId !== 'khac' || p.custom.trim());
   return <Shell step={3}>
     <h1>Bạn công tác trong lĩnh vực nào?</h1>
@@ -129,6 +142,10 @@ function ProfileStep({ initial, onSave }: { initial: Profile | null; onSave: (p:
     {p.fieldId === 'khac' && <input className="inp" value={p.custom} onChange={e => setP({ ...p, custom: e.target.value })} placeholder="Ghi rõ lĩnh vực của bạn" />}
     <select className="inp" value={p.level} onChange={e => setP({ ...p, level: e.target.value })}><option value="">Cấp / loại đơn vị</option>{LEVELS.map(l => <option key={l}>{l}</option>)}</select>
     <input className="inp" value={p.note} onChange={e => setP({ ...p, note: e.target.value })} placeholder="Chức danh, nhiệm vụ chính (không bắt buộc)" />
+    <p className="muted">Thông tin cơ quan (không bắt buộc) giúp soạn và xuất văn bản đúng thể thức:</p>
+    {([['org', 'Tên cơ quan, đơn vị (VD: UBND xã A)'], ['parent', 'Cơ quan chủ quản (VD: UBND huyện B)'], ['place', 'Địa danh (VD: Mộ Đức)'], ['abbr', 'Viết tắt cơ quan, dùng cho số ký hiệu (VD: UBND)'], ['signer', 'Chức vụ người ký (VD: CHỦ TỊCH)']] as const).map(([k, ph]) =>
+      <input key={k} className="inp" value={p[k]} onChange={e => setP({ ...p, [k]: e.target.value })} placeholder={ph} />)}
+    {!valid && <p className="muted">{!p.fieldId ? 'Chọn lĩnh vực công tác.' : !p.level ? 'Chọn cấp / loại đơn vị để tiếp tục.' : 'Ghi rõ lĩnh vực của bạn.'}</p>}
     <button className="btn pri" disabled={!valid} onClick={() => onSave({ ...p, custom: p.custom.trim(), note: p.note.trim() })}>Bắt đầu làm việc</button>
   </Shell>;
 }
@@ -137,7 +154,7 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
   const { user, apiKey, profile } = props;
   const [chats, setChats] = useState<Chat[]>(() => rd(K(user.uid, 'chats'), []));
   const [cur, setCur] = useState<string | null>(null);
-  const [input, setInput] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [menu, setMenu] = useState(false), [copied, setCopied] = useState(-1);
+  const [input, setInput] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [menu, setMenu] = useState(false), [copied, setCopied] = useState(-1), [exp, setExp] = useState(-1), [mic, setMic] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const chat = chats.find(c => c.id === cur);
   const p = chat?.profile || profile;
@@ -155,6 +172,22 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
     if (!text || busy) return;
     const next: Chat = { id: chat?.id || crypto.randomUUID(), title: chat?.title || text.slice(0, 48), profile: p, msgs: [...(chat?.msgs || []), { role: 'user', text }], at: Date.now() };
     upsert(next); setCur(next.id); setInput(''); run(next);
+  };
+  const rec = useRef<any>(null);
+  const toggleMic = () => {
+    if (mic) { rec.current?.stop(); return; }
+    const r = new SR(); r.lang = 'vi-VN'; r.interimResults = false;
+    r.onresult = (e: any) => { const t = Array.from(e.results).map((x: any) => x[0].transcript).join(' '); setInput(v => (v ? v + ' ' : '') + t); };
+    r.onend = () => setMic(false); r.onerror = () => setMic(false);
+    rec.current = r; r.start(); setMic(true);
+  };
+  const speak = (t: string) => { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(t), { lang: 'vi-VN' })); };
+  const exportDoc = async (m: Msg, i: number) => {
+    const name = chat?.title || 'van-ban';
+    setErr(''); setExp(i);
+    try { saveBlob(await buildDocx(await structure(apiKey, m.text), p), name, 'docx'); }
+    catch (e) { setErr('Chưa tạo được file chuẩn (' + msg(e) + '). Đã tải bản chữ thường.'); download(m.text, name); }
+    finally { setExp(-1); }
   };
   const tasks = [...f.tasks, ...COMMON];
   return <div className="app">
@@ -180,21 +213,21 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
         </div>}
         {chat?.msgs.map((m, i) => <div key={i} className={`bub ${m.role}`}>
           <div className="txt">{m.text}</div>
-          {m.role === 'model' && <div className="acts"><button onClick={() => { navigator.clipboard.writeText(m.text); setCopied(i); setTimeout(() => setCopied(-1), 1500); }}><Copy size={13} /> {copied === i ? 'Đã sao chép' : 'Sao chép'}</button><button onClick={() => download(m.text, chat.title)}><Download size={13} /> Tải file Word</button></div>}
+          {m.role === 'model' && <div className="acts"><button onClick={() => { navigator.clipboard.writeText(m.text); setCopied(i); setTimeout(() => setCopied(-1), 1500); }}><Copy size={13} /> {copied === i ? 'Đã sao chép' : 'Sao chép'}</button><button onClick={() => speak(m.text)}><Volume2 size={13} /> Đọc to</button><button disabled={exp === i} onClick={() => exportDoc(m, i)}><Download size={13} /> {exp === i ? 'Đang dựng file...' : 'Tải Word chuẩn Nghị định 30'}</button></div>}
         </div>)}
         {busy && <div className="bub model"><div className="txt muted">Đang soạn...</div></div>}
         {err && <div className="err">{err} {chat && chat.msgs[chat.msgs.length - 1]?.role === 'user' && <button className="link" onClick={() => run(chat)}>Thử lại</button>}</div>}
         <div ref={end} />
       </div>
       <div className="comp">
-        <div className="box"><textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu. Enter để gửi, Shift+Enter xuống dòng." /><button className="btn pri" disabled={busy || !input.trim()} onClick={send}><Send size={16} /></button></div>
+        <div className="box"><textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu. Enter để gửi, Shift+Enter xuống dòng." />{SR && <button className={`btn mic ${mic ? 'on' : ''}`} title="Nói để nhập" onClick={toggleMic}><Mic size={16} /></button>}<button className="btn pri" disabled={busy || !input.trim()} onClick={send}><Send size={16} /></button></div>
         <small>Không nhập bí mật nhà nước hay dữ liệu cá nhân nhạy cảm. Kiểm tra căn cứ, số liệu, thể thức trước khi ban hành.</small>
       </div>
     </main>
   </div>;
 }
 
-export default function App() {
+function Main() {
   const [user, setUser] = useState<User | null>(null), [ready, setReady] = useState(!auth), [err, setErr] = useState('');
   const [key, setKey] = useState(''), [profile, setProfile] = useState<Profile | null>(null), [loaded, setLoaded] = useState('');
   useEffect(() => auth ? onAuthStateChanged(auth, u => {
@@ -207,7 +240,7 @@ export default function App() {
   const uid = user?.uid || '';
   useEffect(() => {
     setKey(uid ? localStorage.getItem(K(uid, 'key')) ?? sessionStorage.getItem(K(uid, 'key')) ?? '' : '');
-    setProfile(uid ? rd<Profile | null>(K(uid, 'profile'), null) : null);
+    setProfile(uid ? norm(rd<Profile | null>(K(uid, 'profile'), null)) : null);
     setLoaded(uid);
   }, [uid]);
   const login = async () => { setErr(''); if (!auth) return; try { await signInWithPopup(auth, googleProvider); } catch (e) { setErr('Đăng nhập chưa thành công: ' + msg(e)); } };
@@ -219,4 +252,10 @@ export default function App() {
   if (!profile) return <ProfileStep initial={rd<Profile | null>(K(uid, 'profile'), null)} onSave={p => { wr(K(uid, 'profile'), p); setProfile(p); }} />;
   return <Workspace key={uid} user={user} apiKey={key} profile={profile} onKey={dropKey} onProfile={() => setProfile(null)} onLogout={logout}
     onWipe={() => { ['chats', 'profile'].forEach(n => localStorage.removeItem(K(uid, n))); dropKey(); setProfile(null); }} />;
+}
+
+export default function App() {
+  const [z, setZ] = useState(() => +(localStorage.getItem('tls26:zoom') || 1.15));
+  useEffect(() => { document.body.style.zoom = String(z); document.documentElement.style.setProperty('--z', String(z)); localStorage.setItem('tls26:zoom', String(z)); }, [z]);
+  return <><div className="zoomer"><button aria-label="Chữ nhỏ lại" onClick={() => setZ(Math.max(1, +(z - 0.15).toFixed(2)))}>A−</button><button aria-label="Chữ to hơn" onClick={() => setZ(Math.min(1.6, +(z + 0.15).toFixed(2)))}>A+</button></div><Main /></>;
 }
