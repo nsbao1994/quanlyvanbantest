@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { auth, googleProvider, firebaseReady } from './firebase';
 import { FIELDS, LEVELS, COMMON, Task } from './data';
-import { Copy, Download, ExternalLink, LogIn, Menu, Mic, Plus, Send, Sparkles, Trash2, Volume2, X } from 'lucide-react';
+import { Copy, Download, ExternalLink, LogIn, Menu, Mic, Paperclip, Plus, Send, Sparkles, Trash2, Volume2, X } from 'lucide-react';
 import { buildDocx, Spec } from './vanban';
 
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -14,7 +14,8 @@ const MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash'];
 const KEY_URL = 'https://aistudio.google.com/app/apikey';
 
 type Profile = { fieldId: string; custom: string; level: string; note: string; org: string; parent: string; place: string; abbr: string; signer: string };
-type Msg = { role: 'user' | 'model'; text: string };
+type Att = { name: string; mime: string; data?: string; text?: string };
+type Msg = { role: 'user' | 'model'; text: string; att?: Att[] };
 type Chat = { id: string; title: string; profile: Profile; msgs: Msg[]; at: number };
 
 const K = (uid: string, n: string) => `tls26:${uid}:${n}`;
@@ -39,7 +40,28 @@ Quy tắc:
 3. Không bịa số liệu, số hiệu, ngày tháng, căn cứ pháp lý hay trích dẫn. Thiếu thông tin thì ghi [CẦN BỔ SUNG] hoặc hỏi lại. Khi nhắc văn bản pháp luật, nhắc người dùng kiểm tra hiệu lực.
 4. Nếu người dùng đưa thông tin có dấu hiệu bí mật nhà nước hoặc dữ liệu cá nhân nhạy cảm, cảnh báo và đề nghị ẩn danh hóa.
 5. Trả lời bằng văn bản thuần, không dùng ký hiệu markdown (không dùng ** hay #); dùng đánh số hoặc gạch đầu dòng đơn giản.
-6. Nhớ nội dung đã trao đổi trong phiên để trả lời nhất quán.`;
+6. Nhớ nội dung đã trao đổi trong phiên để trả lời nhất quán.
+7. Khi có tài liệu đính kèm, chỉ dựa vào nội dung tài liệu; nêu rõ phần không đọc được hoặc không có trong tài liệu, không suy đoán.`;
+};
+
+const toParts = (m: Msg) => [{ text: m.text }, ...(m.att || []).flatMap((a): any[] =>
+  a.data ? [{ inline_data: { mime_type: a.mime, data: a.data } }]
+  : a.text ? [{ text: `[Nội dung tệp ${a.name}]\n${a.text}` }]
+  : [{ text: `[Tệp ${a.name} không còn trong bộ nhớ; nếu cần, hãy nhờ người dùng đính kèm lại]` }])];
+
+const readAtt = async (f: File): Promise<Att> => {
+  const n = f.name, ext = (n.split('.').pop() || '').toLowerCase();
+  if (f.size > 10 * 1024 * 1024) throw new Error(`${n}: tệp quá lớn (tối đa 10 MB).`);
+  if (ext === 'txt' || ext === 'csv') return { name: n, mime: 'text/plain', text: (await f.text()).slice(0, 60000) };
+  if (ext === 'docx') {
+    const m: any = await import('mammoth');
+    const r = await (m.default || m).extractRawText({ arrayBuffer: await f.arrayBuffer() });
+    return { name: n, mime: f.type, text: String(r.value).slice(0, 60000) };
+  }
+  const mime = ({ pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' } as Record<string, string>)[ext];
+  if (!mime) throw new Error(`${n}: chưa hỗ trợ định dạng này (dùng PDF, ảnh, Word .docx, TXT hoặc CSV).`);
+  const data = await new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Không đọc được tệp.')); r.readAsDataURL(f); });
+  return { name: n, mime, data };
 };
 
 async function gemini(key: string, system: string, msgs: Msg[], json = false): Promise<string> {
@@ -50,7 +72,7 @@ async function gemini(key: string, system: string, msgs: Msg[], json = false): P
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: h.map(x => ({ role: x.role, parts: [{ text: x.text }] })), generationConfig: { temperature: json ? 0.1 : 0.4, ...(json ? { responseMimeType: 'application/json' } : {}) } }),
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: h.map(x => ({ role: x.role, parts: toParts(x) })), generationConfig: { temperature: json ? 0.1 : 0.4, ...(json ? { responseMimeType: 'application/json' } : {}) } }),
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok) {
@@ -87,7 +109,7 @@ const download = (text: string, name: string) => {
 
 const structure = async (key: string, text: string): Promise<Spec> => {
   const sys = 'Chuyển văn bản hành chính sau thành JSON, không thêm hay bớt nội dung. Trường: kind (cong_van|to_trinh|bao_cao|thong_bao|bien_ban|ke_hoach|khac); title (tên loại văn bản viết hoa như TỜ TRÌNH, BÁO CÁO, THÔNG BÁO, BIÊN BẢN, KẾ HOẠCH; công văn để chuỗi rỗng); subject (trích yếu: công văn bắt đầu bằng "V/v", loại khác là tên nội dung); body (mảng các đoạn văn, bỏ quốc hiệu, tên cơ quan, số ký hiệu, ngày tháng, nơi nhận, chữ ký nếu có); recipients (mảng nơi nhận dạng "- ...", rỗng nếu không có). Chỗ thiếu thông tin giữ nguyên [CẦN BỔ SUNG]. Chỉ trả về JSON.';
-  const d = JSON.parse((await gemini(key, sys, [{ role: 'user', text }], true)).replace(/```json|```/g, '').trim());
+  const d = JSON.parse((await gemini(key, sys, [{ role: 'user', text, att: files.length ? files : undefined }], true)).replace(/```json|```/g, '').trim());
   return { kind: d.kind || 'khac', title: d.title || '', subject: d.subject || '', body: Array.isArray(d.body) ? d.body : [text], recipients: Array.isArray(d.recipients) ? d.recipients : [] };
 };
 
@@ -154,12 +176,13 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
   const { user, apiKey, profile } = props;
   const [chats, setChats] = useState<Chat[]>(() => rd(K(user.uid, 'chats'), []));
   const [cur, setCur] = useState<string | null>(null);
-  const [input, setInput] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [menu, setMenu] = useState(false), [copied, setCopied] = useState(-1), [exp, setExp] = useState(-1), [mic, setMic] = useState(false);
+  const [input, setInput] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [menu, setMenu] = useState(false), [copied, setCopied] = useState(-1), [exp, setExp] = useState(-1), [mic, setMic] = useState(false), [files, setFiles] = useState<Att[]>([]);
+  const fileRef = useRef<HTMLInputElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const chat = chats.find(c => c.id === cur);
   const p = chat?.profile || profile;
   const f = fieldOf(p);
-  useEffect(() => wr(K(user.uid, 'chats'), chats), [chats]);
+  useEffect(() => wr(K(user.uid, 'chats'), chats.map(c => ({ ...c, msgs: c.msgs.map(m => m.att ? { ...m, att: m.att.map(a => ({ name: a.name, mime: a.mime, text: a.text })) } : m) }))), [chats]);
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [chat?.msgs.length, busy]);
   const upsert = (c: Chat) => setChats(l => [c, ...l.filter(x => x.id !== c.id)].slice(0, 30));
   const run = async (c: Chat) => {
@@ -168,10 +191,15 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
     catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
   const send = () => {
-    const text = input.trim();
+    const text = input.trim() || (files.length ? 'Hãy tóm tắt tài liệu đính kèm và nêu các điểm cần lưu ý.' : '');
     if (!text || busy) return;
     const next: Chat = { id: chat?.id || crypto.randomUUID(), title: chat?.title || text.slice(0, 48), profile: p, msgs: [...(chat?.msgs || []), { role: 'user', text }], at: Date.now() };
-    upsert(next); setCur(next.id); setInput(''); run(next);
+    upsert(next); setCur(next.id); setInput(''); setFiles([]); run(next);
+  };
+  const addFiles = async (list: FileList | null) => {
+    if (!list) return;
+    setErr('');
+    try { const got = await Promise.all(Array.from(list).map(readAtt)); setFiles(v => [...v, ...got].slice(0, 3)); } catch (e) { setErr(msg(e)); }
   };
   const rec = useRef<any>(null);
   const toggleMic = () => {
@@ -212,7 +240,7 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
           <div className="sugg">{tasks.map(t => <button key={t.t} onClick={() => setInput(t.p)}>{t.t}</button>)}</div>
         </div>}
         {chat?.msgs.map((m, i) => <div key={i} className={`bub ${m.role}`}>
-          <div className="txt">{m.text}</div>
+          <div className="txt">{m.text}{m.att?.length ? <div className="files">{m.att.map(a => <span key={a.name}><Paperclip size={12} /> {a.name}</span>)}</div> : null}</div>
           {m.role === 'model' && <div className="acts"><button onClick={() => { navigator.clipboard.writeText(m.text); setCopied(i); setTimeout(() => setCopied(-1), 1500); }}><Copy size={13} /> {copied === i ? 'Đã sao chép' : 'Sao chép'}</button><button onClick={() => speak(m.text)}><Volume2 size={13} /> Đọc to</button><button disabled={exp === i} onClick={() => exportDoc(m, i)}><Download size={13} /> {exp === i ? 'Đang dựng file...' : 'Tải Word chuẩn Nghị định 30'}</button></div>}
         </div>)}
         {busy && <div className="bub model"><div className="txt muted">Đang soạn...</div></div>}
@@ -220,8 +248,9 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
         <div ref={end} />
       </div>
       <div className="comp">
-        <div className="box"><textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu. Enter để gửi, Shift+Enter xuống dòng." />{SR && <button className={`btn mic ${mic ? 'on' : ''}`} title="Nói để nhập" onClick={toggleMic}><Mic size={16} /></button>}<button className="btn pri" disabled={busy || !input.trim()} onClick={send}><Send size={16} /></button></div>
-        <small>Không nhập bí mật nhà nước hay dữ liệu cá nhân nhạy cảm. Kiểm tra căn cứ, số liệu, thể thức trước khi ban hành.</small>
+        {files.length > 0 && <div className="chips">{files.map(a => <span key={a.name}><Paperclip size={12} /> {a.name}<button aria-label="Bỏ tệp" onClick={() => setFiles(v => v.filter(x => x !== a))}><X size={12} /></button></span>)}</div>}
+        <div className="box"><button className="btn" title="Đính kèm tệp" onClick={() => fileRef.current?.click()}><Paperclip size={16} /></button><input ref={fileRef} type="file" hidden multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.docx" onChange={e => { addFiles(e.target.files); e.target.value = ''; }} /><textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu. Enter để gửi, Shift+Enter xuống dòng." />{SR && <button className={`btn mic ${mic ? 'on' : ''}`} title="Nói để nhập" onClick={toggleMic}><Mic size={16} /></button>}<button className="btn pri" disabled={busy || (!input.trim() && !files.length)} onClick={send}><Send size={16} /></button></div>
+        <small>Không nhập hay đính kèm bí mật nhà nước, dữ liệu cá nhân nhạy cảm (tệp cũng được gửi tới Google). Kiểm tra căn cứ, số liệu, thể thức trước khi ban hành.</small>
       </div>
     </main>
   </div>;
