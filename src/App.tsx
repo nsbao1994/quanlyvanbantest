@@ -3,7 +3,7 @@ import { signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/aut
 import { auth, googleProvider, firebaseReady } from './firebase';
 import { FIELDS, LEVELS, COMMON, Task } from './data';
 import { Copy, Download, ExternalLink, LogIn, Menu, Mic, Paperclip, Plus, Send, Sparkles, Trash2, Volume2, X } from 'lucide-react';
-import { buildDocx, Spec } from './vanban';
+import { buildDocx, buildPlainDocx, Spec } from './vanban';
 const MAX_FILES = 10;
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -191,37 +191,43 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
     catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
  const send = () => {
-  const text = input.trim() || (files.length ? 'Hãy tóm tắt tài liệu đính kèm và nêu các điểm cần lưu ý.' : '');
-  if (!text || busy) return;
-  const att = files.length ? files : undefined;
-  const next: Chat = {
-    id: chat?.id || crypto.randomUUID(),
-    title: chat?.title || text.slice(0, 48),
-    profile: p,
-    msgs: [...(chat?.msgs || []), { role: 'user', text, att }],
-    at: Date.now(),
+    const text = input.trim() || (files.length ? 'Hãy tổng hợp các tài liệu đính kèm và nêu các điểm quan trọng.' : '');
+    if (!text || busy) return;
+    const att = files.length ? files : undefined;
+    const next: Chat = { id: chat?.id || crypto.randomUUID(), title: chat?.title || text.slice(0, 48), profile: p, msgs: [...(chat?.msgs || []), { role: 'user', text, att }], at: Date.now() };
+    upsert(next); setCur(next.id); setInput(''); setFiles([]); setNotice(null); run(next);
   };
-  upsert(next); setCur(next.id); setInput(''); setFiles([]); run(next);
-};
+
   const addFiles = async (list: FileList | null) => {
-  if (!list) return;
-  setErr('');
-  setNotice(null);
-  try {
-    const got = await Promise.all(Array.from(list).map(readAtt));
-    setFiles(v => {
-      const merged = [...v, ...got];
-      if (merged.length > MAX_FILES) {
-        setNotice({ type: 'err', text: `Chỉ đính kèm tối đa ${MAX_FILES} tệp mỗi lần gửi.` });
-      }
-      return merged.slice(0, MAX_FILES);
-    });
-  } catch (e) {
-    const m = msg(e);
-    setErr(m);
-    setNotice({ type: 'err', text: m });
-  }
-};
+    if (!list) return;
+    setErr('');
+    setNotice(null);
+    try {
+      const got = await Promise.all(Array.from(list).map(readAtt));
+      setFiles(v => {
+        const merged = [...v, ...got];
+        const kept = merged.slice(0, MAX_FILES);
+        if (merged.length > MAX_FILES) {
+          setNotice({ type: 'err', text: `Chỉ giữ tối đa ${MAX_FILES} tệp mỗi lần gửi; đã tải lên ${kept.length} tệp: ${kept.map(x => x.name).join(', ')}.` });
+        } else {
+          setNotice({ type: 'ok', text: `Đã tải lên ${got.length} tệp (${kept.length}/${MAX_FILES}): ${got.map(x => x.name).join(', ')}.` });
+        }
+        return kept;
+      });
+    } catch (e) {
+      const m = msg(e);
+      setErr(m);
+      setNotice({ type: 'err', text: m });
+    }
+  };
+
+  const exportPlainDoc = async (m: Msg, i: number) => {
+    const name = (chat?.title || 'noi-dung') + '-noi-dung';
+    setErr(''); setExp(i);
+    try { saveBlob(await buildPlainDocx(m.text), name, 'docx'); }
+    catch (e) { setErr('Chưa tạo được file .docx (' + msg(e) + ').'); }
+    finally { setExp(-1); }
+  };
   const rec = useRef<any>(null);
   const toggleMic = () => {
     if (mic) { rec.current?.stop(); return; }
@@ -262,7 +268,12 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
         </div>}
         {chat?.msgs.map((m, i) => <div key={i} className={`bub ${m.role}`}>
           <div className="txt">{m.text}{m.att?.length ? <div className="files">{m.att.map(a => <span key={a.name}><Paperclip size={12} /> {a.name}</span>)}</div> : null}</div>
-          {m.role === 'model' && <div className="acts"><button onClick={() => { navigator.clipboard.writeText(m.text); setCopied(i); setTimeout(() => setCopied(-1), 1500); }}><Copy size={13} /> {copied === i ? 'Đã sao chép' : 'Sao chép'}</button><button onClick={() => speak(m.text)}><Volume2 size={13} /> Đọc to</button><button disabled={exp === i} onClick={() => exportDoc(m, i)}><Download size={13} /> {exp === i ? 'Đang dựng file...' : 'Tải Word chuẩn Nghị định 30'}</button></div>}
+          {m.role === 'model' && <div className="acts">
+            <button onClick={() => { navigator.clipboard.writeText(m.text); setCopied(i); setTimeout(() => setCopied(-1), 1500); }}><Copy size={13} /> {copied === i ? 'Đã sao chép' : 'Sao chép'}</button>
+            <button onClick={() => speak(m.text)}><Volume2 size={13} /> Đọc to</button>
+            <button disabled={exp === i} onClick={() => exportPlainDoc(m, i)}><Download size={13} /> {exp === i ? 'Đang xuất...' : 'Tải Word nội dung (.docx)'}</button>
+            <button disabled={exp === i} onClick={() => exportDoc(m, i)}><Download size={13} /> {exp === i ? 'Đang dựng file...' : 'Tải Word chuẩn Nghị định 30'}</button>
+          </div>}
         </div>)}
         {busy && <div className="bub model"><div className="txt muted">Đang soạn...</div></div>}
         {err && <div className="err">{err} {chat && chat.msgs[chat.msgs.length - 1]?.role === 'user' && <button className="link" onClick={() => run(chat)}>Thử lại</button>}</div>}
@@ -272,9 +283,7 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
         {notice && (
           <div className={notice.type === 'err' ? 'err' : 'ok-bar'}>
             <span>{notice.text}</span>
-            <button aria-label="Đóng thông báo" onClick={() => setNotice(null)}>
-              <X size={14} />
-            </button>
+            <button aria-label="Đóng thông báo" onClick={() => setNotice(null)}><X size={14} /></button>
           </div>
         )}
         {files.length > 0 && <div className="chips">{files.map(a => <span key={a.name}><Paperclip size={12} /> {a.name}<button aria-label="Bỏ tệp" onClick={() => setFiles(v => v.filter(x => x !== a))}><X size={12} /></button></span>)}</div>}
