@@ -21,7 +21,7 @@ type Chat = { id: string; title: string; profile: Profile; msgs: Msg[]; at: numb
 const K = (uid: string, n: string) => `tls26:${uid}:${n}`;
 const rd = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const wr = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* đầy bộ nhớ */ } };
-
+const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 const norm = (p: Partial<Profile> | null): Profile | null => p ? { fieldId: '', custom: '', level: '', note: '', org: '', parent: '', place: '', abbr: '', signer: '', ...p } : null;
 const SR: any = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
@@ -203,14 +203,21 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
   };
   upsert(next); setCur(next.id); setInput(''); setFiles([]); run(next);
 };
-    const addFiles = async (list: FileList | null) => {
+  const addFiles = async (list: FileList | null) => {
   if (!list) return;
   setErr('');
+  setNotice(null);
   try {
     const got = await Promise.all(Array.from(list).map(readAtt));
     setFiles(v => [...v, ...got].slice(0, 3));
+    setNotice({
+      type: 'ok',
+      text: `Đã tải lên ${got.length} tệp: ${got.map(x => x.name).join(', ')}.`,
+    });
   } catch (e) {
-    setErr(msg(e));
+    const m = msg(e);
+    setErr(m);
+    setNotice({ type: 'err', text: m });
   }
 };
   const rec = useRef<any>(null);
@@ -260,6 +267,14 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
         <div ref={end} />
       </div>
       <div className="comp">
+        {notice && (
+          <div className={notice.type === 'err' ? 'err' : 'ok-bar'}>
+            <span>{notice.text}</span>
+            <button aria-label="Đóng thông báo" onClick={() => setNotice(null)}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
         {files.length > 0 && <div className="chips">{files.map(a => <span key={a.name}><Paperclip size={12} /> {a.name}<button aria-label="Bỏ tệp" onClick={() => setFiles(v => v.filter(x => x !== a))}><X size={12} /></button></span>)}</div>}
         <div className="box"><button className="btn" title="Đính kèm tệp" onClick={() => fileRef.current?.click()}><Paperclip size={16} /></button><input ref={fileRef} type="file" hidden multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.docx" onChange={e => { addFiles(e.target.files); e.target.value = ''; }} /><textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu. Enter để gửi, Shift+Enter xuống dòng." />{SR && <button className={`btn mic ${mic ? 'on' : ''}`} title="Nói để nhập" onClick={toggleMic}><Mic size={16} /></button>}<button className="btn pri" disabled={busy || (!input.trim() && !files.length)} onClick={send}><Send size={16} /></button></div>
         <small>Không nhập hay đính kèm bí mật nhà nước, dữ liệu cá nhân nhạy cảm (tệp cũng được gửi tới Google). Kiểm tra căn cứ, số liệu, thể thức trước khi ban hành.</small>
