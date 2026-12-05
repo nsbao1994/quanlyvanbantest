@@ -3,6 +3,23 @@
 export type Org = { org: string; parent: string; place: string; abbr: string; signer: string };
 export type Spec = { kind: string; title: string; subject: string; body: string[]; recipients: string[] };
 
+export async function buildPlainDocx(text: string): Promise<Blob> {
+  const { Document, Packer, Paragraph, TextRun } = await import('docx');
+  const lines = String(text || '').split('\n');
+  const paras = lines.map(line => new Paragraph({
+    spacing: { after: 120, line: 276 },
+    children: [new TextRun({ text: line, font: 'Times New Roman', size: 28 })],
+  }));
+  const doc = new Document({
+    styles: { default: { document: { run: { font: 'Times New Roman', size: 28 } } } },
+    sections: [{
+      properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 1134, bottom: 1134, left: 1701, right: 1134 } } },
+      children: paras.length ? paras : [new Paragraph('')],
+    }],
+  });
+  return Packer.toBlob(doc);
+}
+
 export async function buildDocx(s: Spec, o: Org): Promise<Blob> {
   const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, AlignmentType, BorderStyle, WidthType } = await import('docx');
   const F = 'Times New Roman', C = AlignmentType.CENTER;
