@@ -49,3 +49,5 @@
 
 .zoomer{position:fixed;top:10px;right:12px;z-index:9;display:flex;gap:6px}.zoomer button{border:1px solid #d5dfe9;background:#fff;border-radius:8px;padding:6px 10px;font-weight:700;font-size:14px}.mic.on{background:#c0392b;border-color:#c0392b;color:#fff}
 .files{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:12px;opacity:.85}.files span{display:inline-flex;align-items:center;gap:4px}.chips{max-width:820px;margin:0 auto 8px;display:flex;flex-wrap:wrap;gap:8px}.chips span{display:inline-flex;align-items:center;gap:6px;background:#fff;border:1px solid #d5dfe9;border-radius:999px;padding:5px 6px 5px 12px;font-size:13px}.chips button{border:0;background:#eef2f6;border-radius:50%;width:22px;height:22px;display:grid;place-items:center;padding:0}
+.ok-bar{max-width:820px;width:100%;margin:0 auto 8px;background:#eef8f2;border:1px solid #b7e1c7;color:#1b5e37;border-radius:8px;padding:8px 12px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ok-bar button,.err button{border:0;background:none;color:inherit;display:grid;place-items:center;padding:2px}
