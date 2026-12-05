@@ -9,7 +9,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 // Chỉ cho phép email có đuôi này (ví dụ ['gov.vn']). Để trống = mọi tài khoản Google.
 const ALLOWED_DOMAINS: string[] = [];
 // Thử lần lượt; nếu model đầu không còn thì dùng model tiếp theo.
-const MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+const MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash'];
 const KEY_URL = 'https://aistudio.google.com/app/apikey';
 
 type Profile = { fieldId: string; custom: string; level: string; note: string };
