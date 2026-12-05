@@ -4,24 +4,26 @@ import { auth, googleProvider, firebaseReady } from './firebase';
 import { FIELDS, LEVELS, COMMON, Task } from './data';
 import { Copy, Download, ExternalLink, LogIn, Menu, Mic, Paperclip, Plus, Send, Sparkles, Trash2, Volume2, X } from 'lucide-react';
 import { buildDocx, buildPlainDocx, Spec } from './vanban';
-const MAX_FILES = 10;
+
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 // Chỉ cho phép email có đuôi này (ví dụ ['gov.vn']). Để trống = mọi tài khoản Google.
 const ALLOWED_DOMAINS: string[] = [];
-// Thử lần lượt; nếu model đầu không còn thì dùng model tiếp theo.
-const MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash'];
+// Model chính và model dự phòng (tránh trùng tên để khi model đầu ngừng hỗ trợ vẫn có phương án dự phòng).
+const MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash-lite'];
 const KEY_URL = 'https://aistudio.google.com/app/apikey';
+const MAX_FILES = 10;
 
 type Profile = { fieldId: string; custom: string; level: string; note: string; org: string; parent: string; place: string; abbr: string; signer: string };
 type Att = { name: string; mime: string; data?: string; text?: string };
 type Msg = { role: 'user' | 'model'; text: string; att?: Att[] };
 type Chat = { id: string; title: string; profile: Profile; msgs: Msg[]; at: number };
+type Notice = { type: 'ok' | 'err'; text: string };
 
 const K = (uid: string, n: string) => `tls26:${uid}:${n}`;
 const rd = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const wr = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* đầy bộ nhớ */ } };
-const [notice, setNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
 const norm = (p: Partial<Profile> | null): Profile | null => p ? { fieldId: '', custom: '', level: '', note: '', org: '', parent: '', place: '', abbr: '', signer: '', ...p } : null;
 const SR: any = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
@@ -47,20 +49,36 @@ Quy tắc:
 const toParts = (m: Msg) => [{ text: m.text }, ...(m.att || []).flatMap((a): any[] =>
   a.data ? [{ inline_data: { mime_type: a.mime, data: a.data } }]
   : a.text ? [{ text: `[Nội dung tệp ${a.name}]\n${a.text}` }]
-  : [{ text: `[Tệp ${a.name} không còn trong bộ nhớ; nếu cần, hãy nhờ người dùng đính kèm lại]` }])];
+  : [{ text: `[Tệp ${a.name} chỉ còn bản lưu lịch sử cũ và không còn dữ liệu gốc trong phiên này; nếu cần phân tích chi tiết lại từ đầu, hãy nhờ người dùng đính kèm lại tệp]` }])];
 
 const readAtt = async (f: File): Promise<Att> => {
   const n = f.name, ext = (n.split('.').pop() || '').toLowerCase();
-  if (f.size > 10 * 1024 * 1024) throw new Error(`${n}: tệp quá lớn (tối đa 10 MB).`);
-  if (ext === 'txt' || ext === 'csv') return { name: n, mime: 'text/plain', text: (await f.text()).slice(0, 60000) };
+  if (f.size === 0) throw new Error(`${n}: tệp rỗng (0 byte). Kiểm tra lại tệp trước khi tải lên.`);
+  if (f.size > 10 * 1024 * 1024) throw new Error(`${n}: tệp vượt quá giới hạn 10 MB.`);
+  if (ext === 'txt' || ext === 'csv') {
+    const raw = await f.text();
+    const cut = raw.length > 60000 ? `\n[Đã rút gọn còn 60.000 ký tự đầu của tệp ${n}]` : '';
+    return { name: n, mime: 'text/plain', text: raw.slice(0, 60000) + cut };
+  }
   if (ext === 'docx') {
-    const m: any = await import('mammoth');
-    const r = await (m.default || m).extractRawText({ arrayBuffer: await f.arrayBuffer() });
-    return { name: n, mime: f.type, text: String(r.value).slice(0, 60000) };
+    try {
+      const m: any = await import('mammoth');
+      const r = await (m.default || m).extractRawText({ arrayBuffer: await f.arrayBuffer() });
+      const raw = String(r.value || '');
+      const cut = raw.length > 60000 ? `\n[Đã rút gọn còn 60.000 ký tự đầu của tệp ${n}]` : '';
+      return { name: n, mime: f.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', text: raw.slice(0, 60000) + cut };
+    } catch {
+      throw new Error(`${n}: không đọc được tệp .docx (có thể tệp bị hỏng hoặc không phải định dạng .docx chuẩn). Hãy mở và lưu lại thành .docx mới hoặc chuyển sang .txt.`);
+    }
   }
   const mime = ({ pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' } as Record<string, string>)[ext];
-  if (!mime) throw new Error(`${n}: chưa hỗ trợ định dạng này (dùng PDF, ảnh, Word .docx, TXT hoặc CSV).`);
-  const data = await new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = () => no(new Error('Không đọc được tệp.')); r.readAsDataURL(f); });
+  if (!mime) throw new Error(`${n}: chưa hỗ trợ định dạng này. Vui lòng dùng PDF, ảnh (PNG/JPG/WEBP), Word (.docx), TXT hoặc CSV.`);
+  const data = await new Promise<string>((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result).split(',')[1]);
+    r.onerror = () => no(new Error(`${n}: không đọc được dữ liệu tệp trên thiết bị.`));
+    r.readAsDataURL(f);
+  });
   return { name: n, mime, data };
 };
 
@@ -72,7 +90,11 @@ async function gemini(key: string, system: string, msgs: Msg[], json = false): P
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: h.map(x => ({ role: x.role, parts: toParts(x) })), generationConfig: { temperature: json ? 0.1 : 0.4, ...(json ? { responseMimeType: 'application/json' } : {}) } }),
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: h.map(x => ({ role: x.role, parts: toParts(x) })),
+        generationConfig: { temperature: json ? 0.1 : 0.4, ...(json ? { responseMimeType: 'application/json' } : {}) },
+      }),
     });
     const d = await r.json().catch(() => ({}));
     if (r.ok) {
@@ -88,19 +110,20 @@ async function gemini(key: string, system: string, msgs: Msg[], json = false): P
 
 const msg = (e: unknown) => {
   const m = e instanceof Error ? e.message : String(e);
-  if (/API key|API_KEY|PERMISSION|403/i.test(m)) return 'API key không hợp lệ hoặc chưa được cấp quyền. Kiểm tra lại key.';
-  if (/quota|429|RESOURCE_EXHAUSTED/i.test(m)) return 'Đã hết hạn mức tạm thời của key. Chờ ít phút rồi thử lại.';
-  if (/Failed to fetch|NetworkError/i.test(m)) return 'Không kết nối được tới Google. Kiểm tra mạng rồi thử lại.';
+  if (/API key|API_KEY|PERMISSION|403/i.test(m)) return 'Khóa kết nối AI không hợp lệ hoặc chưa được cấp quyền. Hãy kiểm tra lại khóa.';
+  if (/quota|429|RESOURCE_EXHAUSTED/i.test(m)) return 'Khóa AI đang tạm hết hạn mức. Vui lòng chờ khoảng 1 phút rồi bấm Thử lại.';
+  if (/Failed to fetch|NetworkError/i.test(m)) return 'Không kết nối được tới máy chủ. Kiểm tra kết nối mạng rồi thử lại.';
   return m;
 };
 
 const saveBlob = (b: Blob, name: string, ext: string) => {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(b);
-  a.download = name.replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 40) + '.' + ext;
+  a.download = (name || 'tai-lieu').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 40) + '.' + ext;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
+
 const download = (text: string, name: string) => {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const html = `<html><head><meta charset="utf-8"></head><body style="font-family:'Times New Roman';font-size:14pt">${text.split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('')}</body></html>`;
@@ -114,7 +137,7 @@ const structure = async (key: string, text: string, att?: Att[]): Promise<Spec> 
 };
 
 function Shell({ step, children }: { step: number; children: React.ReactNode }) {
-  const s = ['Đăng nhập', 'API key', 'Lĩnh vực'];
+  const s = ['Đăng nhập', 'Khóa AI', 'Lĩnh vực'];
   return <div className="center"><div className="card">
     <div className="brand"><span className="mark"><Sparkles size={20} /></span><b>Trợ lý số 2026</b></div>
     <ol className="steps">{s.map((x, i) => <li key={x} className={i + 1 === step ? 'on' : i + 1 < step ? 'done' : ''}>{x}</li>)}</ol>
@@ -125,7 +148,7 @@ function Shell({ step, children }: { step: number; children: React.ReactNode }) 
 function Login({ err, onLogin }: { err: string; onLogin: () => void }) {
   return <Shell step={1}>
     <h1>Trợ lý AI cho cán bộ, công chức, viên chức</h1>
-    <p className="muted">Đăng nhập bằng Google, kết nối khóa AI của bạn và chọn lĩnh vực công tác. Trợ lý sẽ bám sát lĩnh vực đó trong mọi phiên làm việc.</p>
+    <p className="muted">Đăng nhập bằng tài khoản Google, kết nối khóa AI của bạn và chọn lĩnh vực công tác. Giao diện hỗ trợ phóng to chữ (A+/A−), đọc to nội dung và xuất file Word.</p>
     {(err || !firebaseReady) && <div className="err">{err || 'Chưa cấu hình Firebase (xem src/firebase.ts).'}</div>}
     <button className="btn pri" onClick={onLogin}><LogIn size={16} /> Đăng nhập bằng Google</button>
   </Shell>;
@@ -140,94 +163,131 @@ function KeyStep({ onSave, onLogout }: { onSave: (k: string, r: boolean) => void
   };
   return <Shell step={2}>
     <h1>Kết nối khóa API Gemini</h1>
-    <p className="muted">Web không dùng khóa chung. Mỗi người tự tạo khóa miễn phí của mình, mất khoảng một phút:</p>
+    <p className="muted">Mỗi người tự tạo một khóa API miễn phí của riêng mình theo 3 bước đơn giản:</p>
     <ol className="how">
-      <li>Mở <a href={KEY_URL} target="_blank" rel="noreferrer">Google AI Studio <ExternalLink size={12} /></a> và đăng nhập tài khoản Google.</li>
+      <li>Mở <a href={KEY_URL} target="_blank" rel="noreferrer">Google AI Studio <ExternalLink size={12} /></a> và đăng nhập Google.</li>
       <li>Bấm “Create API key” (Tạo khóa API).</li>
       <li>Sao chép khóa, dán vào ô bên dưới rồi bấm Kiểm tra và tiếp tục.</li>
     </ol>
-    <input className="inp" type="password" autoComplete="off" value={k} onChange={e => setK(e.target.value)} placeholder="Dán API key (bắt đầu bằng AIza...)" />
-    <label className="chk"><input type="checkbox" checked={rem} onChange={e => setRem(e.target.checked)} /> Ghi nhớ khóa trên thiết bị này (không chọn nếu là máy dùng chung)</label>
-    <label className="chk"><input type="checkbox" checked={ok} onChange={e => setOk(e.target.checked)} /> Tôi cam kết không nhập bí mật nhà nước hay dữ liệu cá nhân nhạy cảm. Nội dung được gửi trực tiếp đến Google; hãy xem điều khoản dữ liệu của gói bạn dùng.</label>
+    <input className="inp" type="password" autoComplete="off" value={k} onChange={e => setK(e.target.value)} placeholder="Dán khóa API (bắt đầu bằng AIza...)" />
+    <label className="chk"><input type="checkbox" checked={rem} onChange={e => setRem(e.target.checked)} /> Ghi nhớ khóa trên trình duyệt này (không chọn nếu dùng máy tính chung)</label>
+    <label className="chk"><input type="checkbox" checked={ok} onChange={e => setOk(e.target.checked)} /> Tôi xác nhận không nhập bí mật nhà nước hay dữ liệu cá nhân nhạy cảm; nội dung và tệp đính kèm sẽ được gửi tới Google để xử lý.</label>
     {err && <div className="err">{err}</div>}
-    <div className="row"><button className="btn pri" disabled={!k.trim() || !ok || busy} onClick={check}>{busy ? 'Đang kiểm tra...' : 'Kiểm tra và tiếp tục'}</button><button className="btn" onClick={onLogout}>Đăng xuất</button></div>
+    <div className="row"><button className="btn pri" disabled={!k.trim() || !ok || busy} onClick={check}>{busy ? 'Đang kiểm tra kết nối...' : 'Kiểm tra và tiếp tục'}</button><button className="btn" onClick={onLogout}>Đăng xuất</button></div>
   </Shell>;
 }
 
 function ProfileStep({ initial, onSave }: { initial: Profile | null; onSave: (p: Profile) => void }) {
   const [p, setP] = useState<Profile>(norm(initial) ?? norm({})!);
-  const valid = p.fieldId && p.level && (p.fieldId !== 'khac' || p.custom.trim());
+  const valid = Boolean(p.fieldId && p.level && (p.fieldId !== 'khac' || p.custom.trim()));
+  const skipOrg = () => {
+    if (!valid) return;
+    onSave({ ...p, org: '', parent: '', place: '', abbr: '', signer: '', custom: p.custom.trim(), note: p.note.trim() });
+  };
   return <Shell step={3}>
     <h1>Bạn công tác trong lĩnh vực nào?</h1>
-    <p className="muted">Trợ lý sẽ ghi nhớ lựa chọn này và chỉ hỗ trợ đúng phạm vi công việc của bạn.</p>
+    <p className="muted">Trợ lý sẽ điều chỉnh văn phong và gợi ý nghiệp vụ phù hợp với lĩnh vực và cấp đơn vị của bạn.</p>
     <div className="fields">{FIELDS.map(f => <button key={f.id} className={`chip ${p.fieldId === f.id ? 'on' : ''}`} onClick={() => setP({ ...p, fieldId: f.id })}>{f.name}</button>)}</div>
-    {p.fieldId === 'khac' && <input className="inp" value={p.custom} onChange={e => setP({ ...p, custom: e.target.value })} placeholder="Ghi rõ lĩnh vực của bạn" />}
-    <select className="inp" value={p.level} onChange={e => setP({ ...p, level: e.target.value })}><option value="">Cấp / loại đơn vị</option>{LEVELS.map(l => <option key={l}>{l}</option>)}</select>
+    {p.fieldId === 'khac' && <input className="inp" value={p.custom} onChange={e => setP({ ...p, custom: e.target.value })} placeholder="Ghi rõ lĩnh vực công tác của bạn" />}
+    <select className="inp" value={p.level} onChange={e => setP({ ...p, level: e.target.value })}><option value="">Chọn cấp / loại đơn vị</option>{LEVELS.map(l => <option key={l}>{l}</option>)}</select>
     <input className="inp" value={p.note} onChange={e => setP({ ...p, note: e.target.value })} placeholder="Chức danh, nhiệm vụ chính (không bắt buộc)" />
-    <p className="muted">Thông tin cơ quan (không bắt buộc) giúp soạn và xuất văn bản đúng thể thức:</p>
-    {([['org', 'Tên cơ quan, đơn vị (VD: UBND xã A)'], ['parent', 'Cơ quan chủ quản (VD: UBND huyện B)'], ['place', 'Địa danh (VD: Mộ Đức)'], ['abbr', 'Viết tắt cơ quan, dùng cho số ký hiệu (VD: UBND)'], ['signer', 'Chức vụ người ký (VD: CHỦ TỊCH)']] as const).map(([k, ph]) =>
+    <p className="muted">Thông tin cơ quan dưới đây (không bắt buộc) giúp điền sẵn phần đầu/chân khi xuất file Word chuẩn Nghị định 30:</p>
+    {([['org', 'Tên cơ quan, đơn vị (VD: UBND xã Nghĩa Hành)'], ['parent', 'Cơ quan chủ quản (VD: UBND tỉnh Quảng Ngãi)'], ['place', 'Địa danh (VD: Nghĩa Hành)'], ['abbr', 'Viết tắt cơ quan cho số ký hiệu (VD: UBND)'], ['signer', 'Chức vụ người ký (VD: CHỦ TỊCH)']] as const).map(([k, ph]) =>
       <input key={k} className="inp" value={p[k]} onChange={e => setP({ ...p, [k]: e.target.value })} placeholder={ph} />)}
-    {!valid && <p className="muted">{!p.fieldId ? 'Chọn lĩnh vực công tác.' : !p.level ? 'Chọn cấp / loại đơn vị để tiếp tục.' : 'Ghi rõ lĩnh vực của bạn.'}</p>}
-    <button className="btn pri" disabled={!valid} onClick={() => onSave({ ...p, custom: p.custom.trim(), note: p.note.trim() })}>Bắt đầu làm việc</button>
+    {!valid && <p className="muted">{!p.fieldId ? 'Vui lòng chọn lĩnh vực công tác.' : !p.level ? 'Vui lòng chọn cấp / loại đơn vị để tiếp tục.' : 'Vui lòng ghi rõ lĩnh vực của bạn.'}</p>}
+    <div className="row">
+      <button className="btn pri" disabled={!valid} onClick={() => onSave({ ...p, custom: p.custom.trim(), note: p.note.trim() })}>Bắt đầu làm việc</button>
+      <button className="btn" disabled={!valid} onClick={skipOrg}>Bỏ qua thông tin cơ quan, điền sau</button>
+    </div>
   </Shell>;
 }
 
 function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey: () => void; onProfile: () => void; onWipe: () => void; onLogout: () => void }) {
   const { user, apiKey, profile } = props;
-  const [chats, setChats] = useState<Chat[]>(() => rd(K(user.uid, 'chats'), []));
-  const [cur, setCur] = useState<string | null>(null);
+  const initialChats = rd<Chat[]>(K(user.uid, 'chats'), []);
+  const [chats, setChats] = useState<Chat[]>(initialChats);
+  const [cur, setCur] = useState<string | null>(() => initialChats[0]?.id || null);
   const [input, setInput] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [menu, setMenu] = useState(false), [copied, setCopied] = useState(-1), [exp, setExp] = useState(-1), [mic, setMic] = useState(false), [files, setFiles] = useState<Att[]>([]);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const chat = chats.find(c => c.id === cur);
   const p = chat?.profile || profile;
   const f = fieldOf(p);
-  useEffect(() => wr(K(user.uid, 'chats'), chats.map(c => ({ ...c, msgs: c.msgs.map(m => m.att ? { ...m, att: m.att.map(a => ({ name: a.name, mime: a.mime, text: a.text })) } : m) }))), [chats]);
+
+  useEffect(() => {
+    wr(K(user.uid, 'chats'), chats.map(c => ({
+      ...c,
+      msgs: c.msgs.map(m => m.att ? { ...m, att: m.att.map(a => ({ name: a.name, mime: a.mime, text: a.text })) } : m),
+    })));
+  }, [chats, user.uid]);
+
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [chat?.msgs.length, busy]);
+
+  useEffect(() => {
+    if (!notice || notice.type !== 'ok') return;
+    const t = setTimeout(() => setNotice(null), 4000);
+    return () => clearTimeout(t);
+  }, [notice]);
+
   const upsert = (c: Chat) => setChats(l => [c, ...l.filter(x => x.id !== c.id)].slice(0, 30));
+
   const run = async (c: Chat) => {
     setBusy(true); setErr('');
-    try { const t = await gemini(apiKey, sysPrompt(c.profile), c.msgs); upsert({ ...c, msgs: [...c.msgs, { role: 'model', text: t }], at: Date.now() }); }
-    catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+    try {
+      const t = await gemini(apiKey, sysPrompt(c.profile), c.msgs);
+      upsert({ ...c, msgs: [...c.msgs, { role: 'model', text: t }], at: Date.now() });
+    } catch (e) {
+      const m = msg(e);
+      setErr(m);
+      setNotice({ type: 'err', text: m });
+    } finally {
+      setBusy(false);
+    }
   };
- const send = () => {
+
+  const send = () => {
     const text = input.trim() || (files.length ? 'Hãy tổng hợp các tài liệu đính kèm và nêu các điểm quan trọng.' : '');
     if (!text || busy) return;
     const att = files.length ? files : undefined;
-    const next: Chat = { id: chat?.id || crypto.randomUUID(), title: chat?.title || text.slice(0, 48), profile: p, msgs: [...(chat?.msgs || []), { role: 'user', text, att }], at: Date.now() };
+    const next: Chat = {
+      id: chat?.id || crypto.randomUUID(),
+      title: chat?.title || text.slice(0, 48),
+      profile: p,
+      msgs: [...(chat?.msgs || []), { role: 'user', text, att }],
+      at: Date.now(),
+    };
     upsert(next); setCur(next.id); setInput(''); setFiles([]); setNotice(null); run(next);
   };
 
   const addFiles = async (list: FileList | null) => {
-    if (!list) return;
+    if (!list || !list.length) return;
     setErr('');
     setNotice(null);
-    try {
-      const got = await Promise.all(Array.from(list).map(readAtt));
+    const okList: Att[] = [];
+    const failList: string[] = [];
+    for (const fItem of Array.from(list)) {
+      try { okList.push(await readAtt(fItem)); }
+      catch (e) { failList.push(e instanceof Error ? e.message : String(e)); }
+    }
+    if (okList.length) {
       setFiles(v => {
-        const merged = [...v, ...got];
+        const merged = [...v, ...okList];
         const kept = merged.slice(0, MAX_FILES);
-        if (merged.length > MAX_FILES) {
-          setNotice({ type: 'err', text: `Chỉ giữ tối đa ${MAX_FILES} tệp mỗi lần gửi; đã tải lên ${kept.length} tệp: ${kept.map(x => x.name).join(', ')}.` });
-        } else {
-          setNotice({ type: 'ok', text: `Đã tải lên ${got.length} tệp (${kept.length}/${MAX_FILES}): ${got.map(x => x.name).join(', ')}.` });
-        }
+        const dropped = merged.length - kept.length;
+        const notes: string[] = [`Đã tải lên ${okList.length} tệp (${kept.length}/${MAX_FILES}): ${okList.map(x => x.name).join(', ')}.`];
+        if (dropped > 0) notes.push(`Đã bỏ qua ${dropped} tệp do vượt giới hạn tối đa ${MAX_FILES} tệp/lần.`);
+        if (failList.length) notes.push(`Lỗi: ${failList.join(' | ')}`);
+        setNotice({ type: failList.length || dropped > 0 ? 'err' : 'ok', text: notes.join(' ') });
         return kept;
       });
-    } catch (e) {
-      const m = msg(e);
+    } else if (failList.length) {
+      const m = failList.join(' | ');
       setErr(m);
       setNotice({ type: 'err', text: m });
     }
   };
 
-  const exportPlainDoc = async (m: Msg, i: number) => {
-    const name = (chat?.title || 'noi-dung') + '-noi-dung';
-    setErr(''); setExp(i);
-    try { saveBlob(await buildPlainDocx(m.text), name, 'docx'); }
-    catch (e) { setErr('Chưa tạo được file .docx (' + msg(e) + ').'); }
-    finally { setExp(-1); }
-  };
   const rec = useRef<any>(null);
   const toggleMic = () => {
     if (mic) { rec.current?.stop(); return; }
@@ -236,24 +296,48 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
     r.onend = () => setMic(false); r.onerror = () => setMic(false);
     rec.current = r; r.start(); setMic(true);
   };
+
   const speak = (t: string) => { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(t), { lang: 'vi-VN' })); };
- const exportDoc = async (m: Msg, i: number) => {
+
+  const exportPlainDoc = async (m: Msg, i: number) => {
+    const name = (chat?.title || 'noi-dung') + '-noi-dung';
+    setErr(''); setExp(i);
+    try {
+      saveBlob(await buildPlainDocx(m.text), name, 'docx');
+      setNotice({ type: 'ok', text: 'Đã xuất file Word nội dung (.docx). Hãy kiểm tra kỹ số liệu và nội dung trước khi sử dụng.' });
+    } catch (e) {
+      const mText = 'Chưa tạo được file .docx (' + msg(e) + ').';
+      setErr(mText); setNotice({ type: 'err', text: mText });
+    } finally {
+      setExp(-1);
+    }
+  };
+
+  const exportDoc = async (m: Msg, i: number) => {
     const name = chat?.title || 'van-ban';
     setErr(''); setExp(i);
-    try { saveBlob(await buildDocx(await structure(apiKey, m.text, m.att), p), name, 'docx'); }
-    catch (e) { setErr('Chưa tạo được file chuẩn (' + msg(e) + '). Đã tải bản chữ thường.'); download(m.text, name); }
-    finally { setExp(-1); }
+    try {
+      saveBlob(await buildDocx(await structure(apiKey, m.text, m.att), p), name, 'docx');
+      setNotice({ type: 'ok', text: 'Đã xuất file Word chuẩn Nghị định 30 (.docx). Vui lòng đối chiếu thể thức, số ký hiệu, ngày ban hành và thẩm quyền ký trước khi trình/ban hành.' });
+    } catch (e) {
+      const mText = 'Chưa tạo được file chuẩn (' + msg(e) + '). Đã tải bản chữ thường để bạn tiện lưu.';
+      setErr(mText); setNotice({ type: 'err', text: mText }); download(m.text, name);
+    } finally {
+      setExp(-1);
+    }
   };
+
   const tasks = [...f.tasks, ...COMMON];
   return <div className="app">
     <aside className={`side ${menu ? 'show' : ''}`}>
       <div className="brand"><span className="mark"><Sparkles size={18} /></span><b>Trợ lý số 2026</b><button className="ico close" onClick={() => setMenu(false)}><X size={18} /></button></div>
-      <button className="btn pri full" onClick={() => { setCur(null); setErr(''); setMenu(false); }}><Plus size={16} /> Cuộc trò chuyện mới</button>
-      <div className="list">{chats.map(c => <div key={c.id} className={`item ${c.id === cur ? 'on' : ''}`}><button onClick={() => { setCur(c.id); setErr(''); setMenu(false); }}>{c.title}</button><button className="ico" title="Xóa" onClick={() => { setChats(l => l.filter(x => x.id !== c.id)); if (cur === c.id) setCur(null); }}><Trash2 size={14} /></button></div>)}</div>
+      <button className="btn pri full" onClick={() => { setCur(null); setErr(''); setNotice(null); setMenu(false); }}><Plus size={16} /> Cuộc trò chuyện mới</button>
+      <div className="list">{chats.map(c => <div key={c.id} className={`item ${c.id === cur ? 'on' : ''}`}><button onClick={() => { setCur(c.id); setErr(''); setNotice(null); setMenu(false); }}>{c.title}</button><button className="ico" title="Xóa" onClick={() => { setChats(l => l.filter(x => x.id !== c.id)); if (cur === c.id) setCur(null); }}><Trash2 size={14} /></button></div>)}</div>
       <div className="foot">
         <div className="who"><b>{user.displayName || user.email}</b><span>{fieldOf(profile).name} · {profile.level}</span></div>
-        <button onClick={props.onProfile}>Đổi lĩnh vực</button><button onClick={props.onKey}>Đổi API key</button>
-        <button onClick={() => { if (confirm('Xóa toàn bộ lịch sử, hồ sơ và API key trên thiết bị này?')) props.onWipe(); }}>Xóa dữ liệu trên thiết bị</button>
+        <button onClick={props.onProfile}>Đổi lĩnh vực / thông tin cơ quan</button>
+        <button onClick={props.onKey}>Đổi khóa AI</button>
+        <button onClick={() => { if (confirm('Xóa toàn bộ lịch sử, hồ sơ và khóa AI lưu trên trình duyệt này?')) props.onWipe(); }}>Xóa dữ liệu trên trình duyệt</button>
         <button onClick={props.onLogout}>Đăng xuất</button>
       </div>
     </aside>
@@ -263,7 +347,7 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
       <div className="msgs">
         {!chat && <div className="welcome">
           <h2>Hôm nay bạn cần soạn gì?</h2>
-          <p className="muted">Mọi câu trả lời được điều chỉnh theo lĩnh vực {f.name} ở cấp {p.level.toLowerCase()}. Chọn một mẫu hoặc tự nhập yêu cầu.</p>
+          <p className="muted">Mọi câu trả lời được điều chỉnh theo lĩnh vực {f.name} ở cấp {p.level.toLowerCase()}. Bạn có thể đính kèm tối đa {MAX_FILES} tệp (tối đa 10 MB/tệp) để tổng hợp báo cáo hoặc tham khảo.</p>
           <div className="sugg">{tasks.map(t => <button key={t.t} onClick={() => setInput(t.p)}>{t.t}</button>)}</div>
         </div>}
         {chat?.msgs.map((m, i) => <div key={i} className={`bub ${m.role}`}>
@@ -287,8 +371,14 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
           </div>
         )}
         {files.length > 0 && <div className="chips">{files.map(a => <span key={a.name}><Paperclip size={12} /> {a.name}<button aria-label="Bỏ tệp" onClick={() => setFiles(v => v.filter(x => x !== a))}><X size={12} /></button></span>)}</div>}
-        <div className="box"><button className="btn" title="Đính kèm tệp" onClick={() => fileRef.current?.click()}><Paperclip size={16} /></button><input ref={fileRef} type="file" hidden multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.docx" onChange={e => { addFiles(e.target.files); e.target.value = ''; }} /><textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu. Enter để gửi, Shift+Enter xuống dòng." />{SR && <button className={`btn mic ${mic ? 'on' : ''}`} title="Nói để nhập" onClick={toggleMic}><Mic size={16} /></button>}<button className="btn pri" disabled={busy || (!input.trim() && !files.length)} onClick={send}><Send size={16} /></button></div>
-        <small>Không nhập hay đính kèm bí mật nhà nước, dữ liệu cá nhân nhạy cảm (tệp cũng được gửi tới Google). Kiểm tra căn cứ, số liệu, thể thức trước khi ban hành.</small>
+        <div className="box">
+          <button className="btn" title={`Đính kèm tệp (tối đa ${MAX_FILES} tệp)`} onClick={() => fileRef.current?.click()}><Paperclip size={16} /></button>
+          <input ref={fileRef} type="file" hidden multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.docx" onChange={e => { addFiles(e.target.files); e.target.value = ''; }} />
+          <textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu hoặc đính kèm tài liệu để làm báo cáo. Enter để gửi, Shift+Enter xuống dòng." />
+          {SR && <button className={`btn mic ${mic ? 'on' : ''}`} title="Nói để nhập" onClick={toggleMic}><Mic size={16} /></button>}
+          <button className="btn pri" disabled={busy || (!input.trim() && !files.length)} onClick={send}><Send size={16} /></button>
+        </div>
+        <small>Lịch sử lưu cục bộ trên trình duyệt (nên tải file .docx lưu về máy khi cần giữ lâu dài). Không nhập bí mật nhà nước hay dữ liệu cá nhân nhạy cảm; luôn rà soát số liệu, căn cứ pháp lý và thể thức trước khi ban hành.</small>
       </div>
     </main>
   </div>;
