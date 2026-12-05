@@ -1,7 +1,13 @@
 export type Task = { t: string; p: string };
 export type Field = { id: string; name: string; focus: string; tasks: Task[] };
 
-export const LEVELS = ['Xã / phường / thị trấn', 'Huyện / quận / thị xã', 'Tỉnh / thành phố', 'Sở, ban, ngành', 'Bộ / cơ quan Trung ương', 'Đơn vị sự nghiệp công lập'];
+export const LEVELS = [
+  'Xã / phường / đặc khu',
+  'Tỉnh / thành phố',
+  'Sở, ban, ngành',
+  'Bộ / cơ quan Trung ương',
+  'Đơn vị sự nghiệp công lập',
+];
 
 export const COMMON: Task[] = [
   { t: 'Soạn công văn', p: 'Soạn dự thảo công văn về việc: [NỘI DUNG]. Nơi nhận: [CƠ QUAN NHẬN]. Căn cứ: [NẾU CÓ].' },
