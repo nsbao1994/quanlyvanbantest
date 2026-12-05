@@ -4,7 +4,7 @@ import { auth, googleProvider, firebaseReady } from './firebase';
 import { FIELDS, LEVELS, COMMON, Task } from './data';
 import { Copy, Download, ExternalLink, LogIn, Menu, Mic, Paperclip, Plus, Send, Sparkles, Trash2, Volume2, X } from 'lucide-react';
 import { buildDocx, Spec } from './vanban';
-
+const MAX_FILES = 10;
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 // Chỉ cho phép email có đuôi này (ví dụ ['gov.vn']). Để trống = mọi tài khoản Google.
@@ -209,10 +209,12 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
   setNotice(null);
   try {
     const got = await Promise.all(Array.from(list).map(readAtt));
-    setFiles(v => [...v, ...got].slice(0, 3));
-    setNotice({
-      type: 'ok',
-      text: `Đã tải lên ${got.length} tệp: ${got.map(x => x.name).join(', ')}.`,
+    setFiles(v => {
+      const merged = [...v, ...got];
+      if (merged.length > MAX_FILES) {
+        setNotice({ type: 'err', text: `Chỉ đính kèm tối đa ${MAX_FILES} tệp mỗi lần gửi.` });
+      }
+      return merged.slice(0, MAX_FILES);
     });
   } catch (e) {
     const m = msg(e);
