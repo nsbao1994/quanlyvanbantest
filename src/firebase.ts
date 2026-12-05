@@ -13,8 +13,6 @@ const firebaseConfig = {
   measurementId: "G-P73WGVEVQV"
 };
 
-
-const analytics = getAnalytics(app);
 export const firebaseReady = !Object.values(firebaseConfig).some(v => v.startsWith('YOUR_'));
 export const auth = firebaseReady ? getAuth(initializeApp(firebaseConfig)) : null;
 export const googleProvider = new GoogleAuthProvider();
