@@ -190,17 +190,19 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
     try { const t = await gemini(apiKey, sysPrompt(c.profile), c.msgs); upsert({ ...c, msgs: [...c.msgs, { role: 'model', text: t }], at: Date.now() }); }
     catch (e) { setErr(msg(e)); } finally { setBusy(false); }
   };
-  const send = () => {
-    const text = input.trim() || (files.length ? 'Hãy tóm tắt tài liệu đính kèm và nêu các điểm cần lưu ý.' : '');
-    if (!text || busy) return;
-    const next: Chat = { id: chat?.id || crypto.randomUUID(), title: chat?.title || text.slice(0, 48), profile: p, msgs: [...(chat?.msgs || []), { role: 'user', text }], at: Date.now() };
-    upsert(next); setCur(next.id); setInput(''); setFiles([]); run(next);
+ const send = () => {
+  const text = input.trim() || (files.length ? 'Hãy tóm tắt tài liệu đính kèm và nêu các điểm cần lưu ý.' : '');
+  if (!text || busy) return;
+  const att = files.length ? files : undefined;
+  const next: Chat = {
+    id: chat?.id || crypto.randomUUID(),
+    title: chat?.title || text.slice(0, 48),
+    profile: p,
+    msgs: [...(chat?.msgs || []), { role: 'user', text, att }],
+    at: Date.now(),
   };
-  const addFiles = async (list: FileList | null) => {
-    if (!list) return;
-    setErr('');
-    try { const got = await Promise.all(Array.from(list).map(readAtt)); setFiles(v => [...v, ...got].slice(0, 3)); } catch (e) { setErr(msg(e)); }
-  };
+  upsert(next); setCur(next.id); setInput(''); setFiles([]); run(next);
+};
   const rec = useRef<any>(null);
   const toggleMic = () => {
     if (mic) { rec.current?.stop(); return; }
