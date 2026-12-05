@@ -203,6 +203,16 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
   };
   upsert(next); setCur(next.id); setInput(''); setFiles([]); run(next);
 };
+    const addFiles = async (list: FileList | null) => {
+  if (!list) return;
+  setErr('');
+  try {
+    const got = await Promise.all(Array.from(list).map(readAtt));
+    setFiles(v => [...v, ...got].slice(0, 3));
+  } catch (e) {
+    setErr(msg(e));
+  }
+};
   const rec = useRef<any>(null);
   const toggleMic = () => {
     if (mic) { rec.current?.stop(); return; }
