@@ -13,6 +13,11 @@ const ALLOWED_DOMAINS: string[] = [];
 const MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash-lite'];
 const KEY_URL = 'https://aistudio.google.com/app/apikey';
 const MAX_FILES = 10;
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const isOverloaded = (status: number, errText: string) =>
+  status === 503 ||
+  status === 429 ||
+  /high demand|overloaded|UNAVAILABLE|RESOURCE_EXHAUSTED|temporarily/i.test(errText);
 const shouldAutoRetry = (errText: string) =>
   /high demand|overloaded|quota|429|503|UNAVAILABLE|RESOURCE_EXHAUSTED|temporarily|Failed to fetch|NetworkError/i.test(errText);
 type Profile = { fieldId: string; custom: string; level: string; note: string; org: string; parent: string; place: string; abbr: string; signer: string };
@@ -86,33 +91,61 @@ const readAtt = async (f: File): Promise<Att> => {
 async function gemini(key: string, system: string, msgs: Msg[], json = false): Promise<string> {
   let h = msgs.slice(-20);
   while (h.length && h[0].role !== 'user') h = h.slice(1);
-  let err = '';
+  let lastErr = 'Máy chủ AI đang bận, vui lòng thử lại.';
+
   for (const m of MODELS) {
-    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: h.map(x => ({ role: x.role, parts: toParts(x) })),
-        generationConfig: { temperature: json ? 0.1 : 0.4, ...(json ? { responseMimeType: 'application/json' } : {}) },
-      }),
-    });
-    const d = await r.json().catch(() => ({}));
-    if (r.ok) {
-      const t = d.candidates?.[0]?.content?.parts?.map((x: any) => x.text || '').join('') || '';
-      if (t) return t;
-      throw new Error(d.promptFeedback?.blockReason ? 'Nội dung bị bộ lọc an toàn của Google chặn.' : 'AI không trả về nội dung.');
+    // Thử tối đa 2 lần cho mỗi model nếu gặp quá tải tạm thời
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: h.map(x => ({ role: x.role, parts: toParts(x) })),
+          generationConfig: {
+            temperature: json ? 0.1 : 0.4,
+            ...(json ? { responseMimeType: 'application/json' } : {}),
+          },
+        }),
+      });
+      const d = await r.json().catch(() => ({}));
+
+      if (r.ok) {
+        const t = d.candidates?.[0]?.content?.parts?.map((x: any) => x.text || '').join('') || '';
+        if (t) return t;
+        throw new Error(d.promptFeedback?.blockReason ? 'Nội dung bị bộ lọc an toàn của Google chặn.' : 'AI không trả về nội dung.');
+      }
+
+      const errText = d.error?.message || `Lỗi ${r.status}`;
+      lastErr = errText;
+
+      if (isOverloaded(r.status, errText)) {
+        if (attempt === 0) {
+          await sleep(1200);
+          continue;
+        }
+        // Hết lượt thử lại cho model này -> chuyển sang model tiếp theo trong danh sách
+        break;
+      }
+
+      if (r.status === 404) {
+        // Model không tồn tại/đã đổi tên -> chuyển sang model tiếp theo
+        break;
+      }
+
+      throw new Error(errText);
     }
-    err = d.error?.message || `Lỗi ${r.status}`;
-    if (r.status !== 404) throw new Error(err);
   }
-  throw new Error(err);
+
+  throw new Error(lastErr);
 }
 
 const msg = (e: unknown) => {
   const m = e instanceof Error ? e.message : String(e);
   if (/API key|API_KEY|PERMISSION|403/i.test(m)) return 'Khóa kết nối AI không hợp lệ hoặc chưa được cấp quyền. Hãy kiểm tra lại khóa.';
-  if (/quota|429|RESOURCE_EXHAUSTED/i.test(m)) return 'Khóa AI đang tạm hết hạn mức. Vui lòng chờ khoảng 1 phút rồi bấm Thử lại.';
+  if (/high demand|overloaded|quota|429|503|UNAVAILABLE|RESOURCE_EXHAUSTED|temporarily/i.test(m)) {
+    return 'Mô hình AI đang có lượng truy cập cao tạm thời. Vui lòng đợi vài giây rồi bấm Thử lại.';
+  }
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Không kết nối được tới máy chủ. Kiểm tra kết nối mạng rồi thử lại.';
   return m;
 };
