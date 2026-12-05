@@ -1,82 +1,222 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { auth, googleProvider, firebaseReady } from './firebase';
-import { prompts, aiLinks, Item } from './data';
-import { BookOpen, Bot, BriefcaseBusiness, Calculator, ChevronRight, CircleHelp, Copy, ExternalLink, FileText, History, Home, LogIn, LogOut, Menu, Search, Settings, ShieldCheck, Sparkles, Users, X } from 'lucide-react';
+import { FIELDS, LEVELS, COMMON, Task } from './data';
+import { Copy, Download, ExternalLink, LogIn, Menu, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
 
-type HistoryEntry = {id:string; title:string; prompt:string; createdAt:number};
-const STORE='tro-ly-so-2026-history-v1';
-const FAV='tro-ly-so-2026-favorites-v1';
-const KEYSTORE='tro-ly-so-2026-api-config-v1';
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export default function App(){
- const [user,setUser]=useState<User|null>(null);
- const [page,setPage]=useState('home');
- const [search,setSearch]=useState('');
- const [selected,setSelected]=useState<Item|null>(null);
- const [history,setHistory]=useState<HistoryEntry[]>(()=>JSON.parse(localStorage.getItem(STORE)||'[]'));
- const [favorites,setFavorites]=useState<string[]>(()=>JSON.parse(localStorage.getItem(FAV)||'[]'));
- const [apiConfig,setApiConfig]=useState(()=>JSON.parse(localStorage.getItem(KEYSTORE)||'{"provider":"gemini","key":""}'));
- const [apiPrompt,setApiPrompt]=useState('');
- const [apiResult,setApiResult]=useState('');
- const [busy,setBusy]=useState(false);
- const [mobileOpen,setMobileOpen]=useState(false);
- const [notice,setNotice]=useState('');
- useEffect(()=>{ if(auth) return onAuthStateChanged(auth,setUser); },[]);
- useEffect(()=>localStorage.setItem(STORE,JSON.stringify(history)),[history]);
- useEffect(()=>localStorage.setItem(FAV,JSON.stringify(favorites)),[favorites]);
- useEffect(()=>localStorage.setItem(KEYSTORE,JSON.stringify(apiConfig)),[apiConfig]);
- const groups=useMemo(()=>[...new Set(prompts.map(p=>p.group))],[ ]);
- const visible=prompts.filter(p=>(page==='favorites'?favorites.includes(p.id):page==='home'||page==='prompts'||page==='doan'||page==='dang'?true:p.group===page) && (p.title+' '+p.description+' '+p.group+' '+p.tags.join(' ')).toLowerCase().includes(search.toLowerCase()));
- const login=async()=>{if(!auth){setNotice('Bạn cần cấu hình Firebase để bật đăng nhập Google. Xem README.md.');return;} try{await signInWithPopup(auth,googleProvider);}catch(e){setNotice('Đăng nhập chưa thành công: '+(e as Error).message)}};
- const logout=async()=>{if(auth) await signOut(auth);};
- const saveHistory=(title:string,prompt:string)=>setHistory(h=>[{id:crypto.randomUUID(),title,prompt,createdAt:Date.now()},...h].slice(0,100));
- const copy=async(text:string)=>{await navigator.clipboard.writeText(text);setNotice('Đã sao chép nội dung.');};
- const openPrompt=(p:Item)=>{setSelected(p);setPage('prompt-detail');};
- const sendApi=async()=>{
-  if(!apiConfig.key.trim()||!apiPrompt.trim()){setNotice('Hãy nhập API key và nội dung yêu cầu.');return;}
-  setBusy(true);setApiResult('');
-  try{
-   if(apiConfig.provider==='gemini'){
-    const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiConfig.key)}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({contents:[{parts:[{text:apiPrompt}]}]})});
-    const d=await r.json(); if(!r.ok) throw new Error(d.error?.message||'Gemini API error');
-    setApiResult(d.candidates?.[0]?.content?.parts?.map((x:any)=>x.text||'').join('\n')||'Không có nội dung trả về.');
-   }else if(apiConfig.provider==='openai'){
-    const r=await fetch('https://api.openai.com/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${apiConfig.key}`},body:JSON.stringify({model:'gpt-4o-mini',messages:[{role:'user',content:apiPrompt}]})});
-    const d=await r.json();if(!r.ok)throw new Error(d.error?.message||'OpenAI API error');setApiResult(d.choices?.[0]?.message?.content||'Không có nội dung trả về.');
-   }else{throw new Error('Nhà cung cấp này chưa được tích hợp trong bản MVP.');}
-   saveHistory('AI trực tiếp – '+apiConfig.provider,apiPrompt);
-  }catch(e){setApiResult('Lỗi: '+(e as Error).message)}
-  finally{setBusy(false)}
- };
- const nav=[{id:'home',label:'Tổng quan',icon:Home},{id:'Công tác Đoàn',label:'Công tác Đoàn 2026',icon:Users},{id:'Công tác Đảng ủy',label:'Công tác Đảng ủy',icon:ShieldCheck},{id:'Hành chính – Văn phòng',label:'Hành chính – Văn phòng',icon:BriefcaseBusiness},{id:'Word – Excel – PDF',label:'Word – Excel – PDF',icon:FileText},{id:'Truyền thông – Sáng tạo',label:'Truyền thông – Sáng tạo',icon:Sparkles},{id:'ai',label:'Kết nối AI',icon:Bot},{id:'api',label:'AI trực tiếp bằng API',icon:Calculator},{id:'favorites',label:'Đã yêu thích',icon:BookOpen},{id:'history',label:'Lịch sử trên thiết bị',icon:History},{id:'settings',label:'Cài đặt',icon:Settings}];
- const title=nav.find(n=>n.id===page)?.label||'Trợ lý số 2026';
- return <div className="app-shell">
-  <aside className={`sidebar ${mobileOpen?'show':''}`}>
-   <div className="brand"><div className="brand-mark"><Sparkles size={22}/></div><div><b>TRỢ LÝ SỐ</b><small>2026 · CỔNG TIỆN ÍCH AI</small></div><button className="icon-btn mobile-close" onClick={()=>setMobileOpen(false)}><X/></button></div>
-   <div className="nav-caption">MENU CHÍNH</div>
-   {nav.map(n=><button key={n.id} className={`nav-item ${page===n.id?'active':''}`} onClick={()=>{setPage(n.id);setSelected(null);setMobileOpen(false)}}><n.icon size={18}/><span>{n.label}</span><ChevronRight size={15}/></button>)}
-   <div className="sidebar-bottom"><div className="privacy-mini"><ShieldCheck size={17}/><span>Dữ liệu lịch sử lưu trên thiết bị</span></div><small>Trợ lý số 2026 · Phiên bản thử nghiệm</small></div>
-  </aside>
-  {mobileOpen&&<div className="scrim" onClick={()=>setMobileOpen(false)}/>}
-  <main className="main">
-   <header className="topbar"><button className="icon-btn mobile-menu" onClick={()=>setMobileOpen(true)}><Menu/></button><div><div className="crumb">TRỢ LÝ SỐ / 2026</div><h1>{selected?selected.title:title}</h1></div><div className="top-actions"><div className="user-pill">{user?<><span className="avatar">{(user.displayName||user.email||'U').slice(0,1).toUpperCase()}</span><span>{user.displayName||user.email}</span><button title="Đăng xuất" onClick={logout}><LogOut size={16}/></button></>:<button className="login-btn" onClick={login}><LogIn size={16}/> Đăng nhập Google</button>}</div></div></header>
-   {notice&&<div className="notice" onClick={()=>setNotice('')}>{notice}<button><X size={15}/></button></div>}
-   {page==='home'&&<><section className="hero"><div className="hero-copy"><span className="eyebrow">NỀN TẢNG HỖ TRỢ CÔNG VIỆC</span><h2>Một điểm đến.<br/><em>Nhiều trợ lý AI.</em></h2><p>Tập hợp công cụ AI, prompt nghiệp vụ và tiện ích văn phòng dành cho cán bộ, công chức, viên chức và cán bộ Đoàn.</p><button className="primary-btn" onClick={()=>setPage('Công tác Đoàn')}>Khám phá công cụ <ChevronRight size={17}/></button></div><div className="hero-art"><div className="orbit orbit1"/><div className="orbit orbit2"/><div className="hero-core"><Sparkles size={46}/><b>AI</b></div><span className="float f1">Văn bản</span><span className="float f2">Đoàn 2026</span><span className="float f3">Excel</span></div></section>
-    <div className="section-heading"><div><span className="eyebrow">BẮT ĐẦU NHANH</span><h2>Nhóm nghiệp vụ</h2></div></div><div className="category-grid">{groups.map((g,i)=><button className="category-card" key={g} onClick={()=>setPage(g)}><div className={`category-icon c${i}`}><BriefcaseBusiness size={21}/></div><b>{g}</b><span>{prompts.filter(p=>p.group===g).length} công cụ mẫu</span><ChevronRight className="cat-arrow" size={17}/></button>)}</div>
-    <div className="section-heading"><div><span className="eyebrow">ĐƯỢC SỬ DỤNG NHIỀU</span><h2>Prompt nghiệp vụ nổi bật</h2></div><button className="text-btn" onClick={()=>setPage('prompts')}>Xem tất cả <ChevronRight size={15}/></button></div><div className="tool-grid">{prompts.slice(0,4).map(p=><ToolCard key={p.id} p={p} onOpen={openPrompt} favorite={favorites.includes(p.id)} onFav={()=>setFavorites(f=>f.includes(p.id)?f.filter(x=>x!==p.id):[...f,p.id])}/>)}</div>
-   </>}
-   {page!=='home'&&page!=='prompt-detail'&&page!=='ai'&&page!=='api'&&page!=='history'&&page!=='settings'&&<><div className="page-intro"><span className="eyebrow">THƯ VIỆN NGHIỆP VỤ</span><p>Chọn một trợ lý mẫu, sao chép prompt và sử dụng với AI bạn đang đăng nhập.</p></div><div className="searchbar"><Search size={18}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Tìm công cụ, nghiệp vụ..."/></div><div className="tool-grid">{visible.map(p=><ToolCard key={p.id} p={p} onOpen={openPrompt} favorite={favorites.includes(p.id)} onFav={()=>setFavorites(f=>f.includes(p.id)?f.filter(x=>x!==p.id):[...f,p.id])}/>)}</div>{visible.length===0&&<div className="empty">Không tìm thấy công cụ phù hợp.</div>}</>}
-   {page==='prompt-detail'&&selected&&<div className="detail-layout"><section className="panel"><span className="eyebrow">{selected.group}</span><h2>{selected.title}</h2><p>{selected.description}</p><label>NỘI DUNG PROMPT MẪU</label><textarea className="prompt-area" defaultValue={selected.prompt} id="promptText"/><div className="button-row"><button className="primary-btn" onClick={()=>{const v=(document.getElementById('promptText') as HTMLTextAreaElement).value;copy(v);saveHistory(selected.title,v)}}><Copy size={16}/> Sao chép prompt</button><button className="secondary-btn" onClick={()=>{setApiPrompt((document.getElementById('promptText') as HTMLTextAreaElement).value);setPage('api')}}><Bot size={16}/> Dùng AI trực tiếp</button></div></section><aside className="panel side-panel"><h3>Gợi ý sử dụng</h3><ol><li>Thay nội dung trong dấu [ ] bằng thông tin thực tế.</li><li>Không nhập dữ liệu mật hoặc thông tin cá nhân nhạy cảm.</li><li>Kiểm tra căn cứ, số liệu và thể thức trước khi sử dụng.</li></ol><button className="secondary-btn full" onClick={()=>setPage('ai')}>Chọn AI để mở <ExternalLink size={15}/></button></aside></div>}
-   {page==='ai'&&<><div className="page-intro"><span className="eyebrow">DỊCH VỤ AI BÊN NGOÀI</span><p>Mở dịch vụ trong tab mới. Hãy đăng nhập tài khoản AI của bạn tại chính nhà cung cấp.</p></div><div className="tool-grid">{aiLinks.map(a=><a className="ai-card" href={a.url} target="_blank" rel="noreferrer" key={a.name}><div className="ai-logo"><Bot size={24}/></div><div><b>{a.name}</b><p>{a.note}</p></div><ExternalLink size={17}/></a>)}</div><div className="callout"><CircleHelp size={20}/><div><b>Lưu ý về tài khoản</b><p>Website không nhận mật khẩu AI và không tự đăng nhập thay bạn. Việc mở trang ngoài không đồng nghĩa website có quyền truy cập tài khoản đó.</p></div></div></>}
-   {page==='api'&&<><div className="page-intro"><span className="eyebrow">KẾT NỐI API CÁ NHÂN</span><p>Gửi yêu cầu trực tiếp từ trình duyệt bằng API key do bạn tự cung cấp. Khóa chỉ lưu trong bộ nhớ cục bộ của trình duyệt này.</p></div><div className="panel api-panel"><div className="form-grid"><div><label>NHÀ CUNG CẤP</label><select value={apiConfig.provider} onChange={e=>setApiConfig({...apiConfig,provider:e.target.value})}><option value="gemini">Google Gemini API</option><option value="openai">OpenAI API</option></select></div><div><label>API KEY CÁ NHÂN</label><input type="password" value={apiConfig.key} onChange={e=>setApiConfig({...apiConfig,key:e.target.value})} placeholder="Dán API key tại đây"/></div></div><label>NỘI DUNG YÊU CẦU</label><textarea value={apiPrompt} onChange={e=>setApiPrompt(e.target.value)} placeholder="Nhập yêu cầu hoặc dán prompt nghiệp vụ..." rows={7}/><div className="button-row"><button className="primary-btn" disabled={busy} onClick={sendApi}>{busy?'Đang xử lý...':'Gửi yêu cầu'} <ChevronRight size={16}/></button><button className="secondary-btn" onClick={()=>{setApiConfig({...apiConfig,key:''});setApiResult('')}}>Xóa API key khỏi trình duyệt</button></div>{apiResult&&<div className="result-box"><div className="result-head"><b>KẾT QUẢ</b><button className="text-btn" onClick={()=>copy(apiResult)}><Copy size={15}/> Sao chép</button></div><pre>{apiResult}</pre></div>}</div><div className="callout warning"><ShieldCheck size={20}/><div><b>Quan trọng về bảo mật</b><p>API key được lưu ở localStorage để tiện sử dụng, nhưng người có quyền truy cập trình duyệt có thể xem được. Không sử dụng trên máy công cộng. Một số API có thể chặn gọi trực tiếp từ trình duyệt do CORS hoặc yêu cầu cấu hình bổ sung.</p></div></div></>}
-   {page==='history'&&<><div className="page-intro"><span className="eyebrow">DỮ LIỆU TRÊN THIẾT BỊ</span><p>Lịch sử chỉ nằm trong trình duyệt hiện tại, không đồng bộ qua máy khác.</p></div><div className="panel">{history.length===0?<div className="empty">Chưa có lịch sử. Khi sao chép prompt hoặc gửi yêu cầu AI trực tiếp, mục lịch sử sẽ xuất hiện ở đây.</div>:<>{history.map(h=><div className="history-row" key={h.id}><div><b>{h.title}</b><small>{new Date(h.createdAt).toLocaleString('vi-VN')}</small><p>{h.prompt.slice(0,160)}{h.prompt.length>160?'…':''}</p></div><button className="secondary-btn" onClick={()=>copy(h.prompt)}><Copy size={15}/> Sao chép</button></div>)}<button className="danger-btn" onClick={()=>{if(confirm('Xóa toàn bộ lịch sử trên thiết bị này?'))setHistory([])}}>Xóa toàn bộ lịch sử</button></>}</div></>}
-   {page==='favorites'&&<><div className="page-intro"><p>Các prompt bạn đã đánh dấu yêu thích.</p></div><div className="tool-grid">{visible.map(p=><ToolCard key={p.id} p={p} onOpen={openPrompt} favorite={favorites.includes(p.id)} onFav={()=>setFavorites(f=>f.filter(x=>x!==p.id))}/>)}</div></>}
-   {page==='settings'&&<div className="panel settings-panel"><h2>Cài đặt và quyền riêng tư</h2><div className="setting-row"><div><b>Đăng nhập Google</b><p>{firebaseReady?'Firebase đã có cấu hình.':'Chưa cấu hình Firebase.'}</p></div><button className="secondary-btn" onClick={user?logout:login}>{user?'Đăng xuất':'Đăng nhập'}</button></div><div className="setting-row"><div><b>Dữ liệu cục bộ</b><p>Lịch sử, yêu thích và cấu hình API được lưu trong trình duyệt.</p></div><button className="secondary-btn" onClick={()=>{localStorage.removeItem(STORE);localStorage.removeItem(FAV);localStorage.removeItem(KEYSTORE);setHistory([]);setFavorites([]);setApiConfig({provider:'gemini',key:''});setNotice('Đã xóa dữ liệu cục bộ của website trên trình duyệt này.')}}>Xóa dữ liệu</button></div><div className="callout"><ShieldCheck size={20}/><div><b>Không có máy chủ lưu lịch sử</b><p>Đăng nhập Google chỉ xác thực danh tính. Bản MVP không ghi hội thoại vào Firestore hay Firebase Storage.</p></div></div></div>}
-   <footer>TRỢ LÝ SỐ 2026 <span>·</span> Công cụ hỗ trợ, người dùng chịu trách nhiệm kiểm tra kết quả AI.</footer>
-  </main>
- </div>
+// Chỉ cho phép email có đuôi này (ví dụ ['gov.vn']). Để trống = mọi tài khoản Google.
+const ALLOWED_DOMAINS: string[] = [];
+// Thử lần lượt; nếu model đầu không còn thì dùng model tiếp theo.
+const MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+const KEY_URL = 'https://aistudio.google.com/app/apikey';
+
+type Profile = { fieldId: string; custom: string; level: string; note: string };
+type Msg = { role: 'user' | 'model'; text: string };
+type Chat = { id: string; title: string; profile: Profile; msgs: Msg[]; at: number };
+
+const K = (uid: string, n: string) => `tls26:${uid}:${n}`;
+const rd = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const wr = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* đầy bộ nhớ */ } };
+
+const fieldOf = (p: Profile) => {
+  const f = FIELDS.find(x => x.id === p.fieldId);
+  return p.fieldId === 'khac' || !f ? { name: p.custom || 'Lĩnh vực khác', focus: p.custom, tasks: [] as Task[] } : f;
+};
+
+const sysPrompt = (p: Profile) => {
+  const f = fieldOf(p);
+  return `Bạn là Trợ lý số 2026, trợ lý AI dành cho cán bộ, công chức, viên chức cơ quan nhà nước Việt Nam.
+Hồ sơ người dùng: lĩnh vực "${f.name}"${f.focus ? ` (${f.focus})` : ''}; cấp/loại đơn vị: ${p.level}.${p.note ? ` Chức danh, nhiệm vụ: ${p.note}.` : ''}
+Quy tắc:
+1. Chỉ hỗ trợ công việc của cơ quan nhà nước thuộc lĩnh vực trên và công việc văn phòng chung (soạn văn bản, báo cáo, biên bản, kế hoạch, Excel, Word). Nếu yêu cầu nằm ngoài phạm vi (giải trí, việc cá nhân, nội dung không liên quan công vụ), từ chối ngắn gọn, lịch sự và gợi ý quay lại công việc.
+2. Dùng tiếng Việt, văn phong hành chính chuẩn mực, thể thức theo quy định hiện hành về văn bản hành chính. Văn bản cần điều chỉnh theo đúng cấp và lĩnh vực của người dùng.
+3. Không bịa số liệu, số hiệu, ngày tháng, căn cứ pháp lý hay trích dẫn. Thiếu thông tin thì ghi [CẦN BỔ SUNG] hoặc hỏi lại. Khi nhắc văn bản pháp luật, nhắc người dùng kiểm tra hiệu lực.
+4. Nếu người dùng đưa thông tin có dấu hiệu bí mật nhà nước hoặc dữ liệu cá nhân nhạy cảm, cảnh báo và đề nghị ẩn danh hóa.
+5. Trả lời bằng văn bản thuần, không dùng ký hiệu markdown (không dùng ** hay #); dùng đánh số hoặc gạch đầu dòng đơn giản.
+6. Nhớ nội dung đã trao đổi trong phiên để trả lời nhất quán.`;
+};
+
+async function gemini(key: string, system: string, msgs: Msg[]): Promise<string> {
+  let h = msgs.slice(-20);
+  while (h.length && h[0].role !== 'user') h = h.slice(1);
+  let err = '';
+  for (const m of MODELS) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: h.map(x => ({ role: x.role, parts: [{ text: x.text }] })), generationConfig: { temperature: 0.4 } }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      const t = d.candidates?.[0]?.content?.parts?.map((x: any) => x.text || '').join('') || '';
+      if (t) return t;
+      throw new Error(d.promptFeedback?.blockReason ? 'Nội dung bị bộ lọc an toàn của Google chặn.' : 'AI không trả về nội dung.');
+    }
+    err = d.error?.message || `Lỗi ${r.status}`;
+    if (r.status !== 404) throw new Error(err);
+  }
+  throw new Error(err);
 }
-function ToolCard({p,onOpen,favorite,onFav}:{p:Item;onOpen:(p:Item)=>void;favorite:boolean;onFav:()=>void}){
- return <article className="tool-card"><div className="tool-card-top"><span className="tool-icon"><Sparkles size={19}/></span><button className={`fav-btn ${favorite?'fav-active':''}`} onClick={onFav} title="Yêu thích">★</button></div><span className="tool-group">{p.group}</span><h3>{p.title}</h3><p>{p.description}</p><div className="tag-row">{p.tags.map(t=><span key={t}>{t}</span>)}</div><button className="open-tool" onClick={()=>onOpen(p)}>Sử dụng prompt <ChevronRight size={16}/></button></article>
+
+const msg = (e: unknown) => {
+  const m = e instanceof Error ? e.message : String(e);
+  if (/API key|API_KEY|PERMISSION|403/i.test(m)) return 'API key không hợp lệ hoặc chưa được cấp quyền. Kiểm tra lại key.';
+  if (/quota|429|RESOURCE_EXHAUSTED/i.test(m)) return 'Đã hết hạn mức tạm thời của key. Chờ ít phút rồi thử lại.';
+  if (/Failed to fetch|NetworkError/i.test(m)) return 'Không kết nối được tới Google. Kiểm tra mạng rồi thử lại.';
+  return m;
+};
+
+const download = (text: string, name: string) => {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = `<html><head><meta charset="utf-8"></head><body style="font-family:'Times New Roman';font-size:14pt">${text.split('\n').map(l => `<p>${esc(l) || '&nbsp;'}</p>`).join('')}</body></html>`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\ufeff', html], { type: 'application/msword' }));
+  a.download = name.replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 40) + '.doc';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
+
+function Shell({ step, children }: { step: number; children: React.ReactNode }) {
+  const s = ['Đăng nhập', 'API key', 'Lĩnh vực'];
+  return <div className="center"><div className="card">
+    <div className="brand"><span className="mark"><Sparkles size={20} /></span><b>Trợ lý số 2026</b></div>
+    <ol className="steps">{s.map((x, i) => <li key={x} className={i + 1 === step ? 'on' : i + 1 < step ? 'done' : ''}>{x}</li>)}</ol>
+    {children}
+  </div></div>;
+}
+
+function Login({ err, onLogin }: { err: string; onLogin: () => void }) {
+  return <Shell step={1}>
+    <h1>Trợ lý AI cho cán bộ, công chức, viên chức</h1>
+    <p className="muted">Đăng nhập bằng Google, kết nối khóa AI của bạn và chọn lĩnh vực công tác. Trợ lý sẽ bám sát lĩnh vực đó trong mọi phiên làm việc.</p>
+    {(err || !firebaseReady) && <div className="err">{err || 'Chưa cấu hình Firebase (xem src/firebase.ts).'}</div>}
+    <button className="btn pri" onClick={onLogin}><LogIn size={16} /> Đăng nhập bằng Google</button>
+  </Shell>;
+}
+
+function KeyStep({ onSave, onLogout }: { onSave: (k: string, r: boolean) => void; onLogout: () => void }) {
+  const [k, setK] = useState(''), [rem, setRem] = useState(false), [ok, setOk] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const check = async () => {
+    setBusy(true); setErr('');
+    try { await gemini(k.trim(), 'Bạn là công cụ kiểm tra kết nối.', [{ role: 'user', text: 'Trả lời đúng một chữ: OK' }]); onSave(k.trim(), rem); }
+    catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+  };
+  return <Shell step={2}>
+    <h1>Kết nối khóa API Gemini</h1>
+    <p className="muted">Web không dùng khóa chung. Mỗi người tự tạo khóa miễn phí của mình, mất khoảng một phút:</p>
+    <ol className="how">
+      <li>Mở <a href={KEY_URL} target="_blank" rel="noreferrer">Google AI Studio <ExternalLink size={12} /></a> và đăng nhập tài khoản Google.</li>
+      <li>Bấm “Create API key” (Tạo khóa API).</li>
+      <li>Sao chép khóa, dán vào ô bên dưới rồi bấm Kiểm tra và tiếp tục.</li>
+    </ol>
+    <input className="inp" type="password" autoComplete="off" value={k} onChange={e => setK(e.target.value)} placeholder="Dán API key (bắt đầu bằng AIza...)" />
+    <label className="chk"><input type="checkbox" checked={rem} onChange={e => setRem(e.target.checked)} /> Ghi nhớ khóa trên thiết bị này (không chọn nếu là máy dùng chung)</label>
+    <label className="chk"><input type="checkbox" checked={ok} onChange={e => setOk(e.target.checked)} /> Tôi cam kết không nhập bí mật nhà nước hay dữ liệu cá nhân nhạy cảm. Nội dung được gửi trực tiếp đến Google; hãy xem điều khoản dữ liệu của gói bạn dùng.</label>
+    {err && <div className="err">{err}</div>}
+    <div className="row"><button className="btn pri" disabled={!k.trim() || !ok || busy} onClick={check}>{busy ? 'Đang kiểm tra...' : 'Kiểm tra và tiếp tục'}</button><button className="btn" onClick={onLogout}>Đăng xuất</button></div>
+  </Shell>;
+}
+
+function ProfileStep({ initial, onSave }: { initial: Profile | null; onSave: (p: Profile) => void }) {
+  const [p, setP] = useState<Profile>(initial || { fieldId: '', custom: '', level: '', note: '' });
+  const valid = p.fieldId && p.level && (p.fieldId !== 'khac' || p.custom.trim());
+  return <Shell step={3}>
+    <h1>Bạn công tác trong lĩnh vực nào?</h1>
+    <p className="muted">Trợ lý sẽ ghi nhớ lựa chọn này và chỉ hỗ trợ đúng phạm vi công việc của bạn.</p>
+    <div className="fields">{FIELDS.map(f => <button key={f.id} className={`chip ${p.fieldId === f.id ? 'on' : ''}`} onClick={() => setP({ ...p, fieldId: f.id })}>{f.name}</button>)}</div>
+    {p.fieldId === 'khac' && <input className="inp" value={p.custom} onChange={e => setP({ ...p, custom: e.target.value })} placeholder="Ghi rõ lĩnh vực của bạn" />}
+    <select className="inp" value={p.level} onChange={e => setP({ ...p, level: e.target.value })}><option value="">Cấp / loại đơn vị</option>{LEVELS.map(l => <option key={l}>{l}</option>)}</select>
+    <input className="inp" value={p.note} onChange={e => setP({ ...p, note: e.target.value })} placeholder="Chức danh, nhiệm vụ chính (không bắt buộc)" />
+    <button className="btn pri" disabled={!valid} onClick={() => onSave({ ...p, custom: p.custom.trim(), note: p.note.trim() })}>Bắt đầu làm việc</button>
+  </Shell>;
+}
+
+function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey: () => void; onProfile: () => void; onWipe: () => void; onLogout: () => void }) {
+  const { user, apiKey, profile } = props;
+  const [chats, setChats] = useState<Chat[]>(() => rd(K(user.uid, 'chats'), []));
+  const [cur, setCur] = useState<string | null>(null);
+  const [input, setInput] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState(''), [menu, setMenu] = useState(false), [copied, setCopied] = useState(-1);
+  const end = useRef<HTMLDivElement>(null);
+  const chat = chats.find(c => c.id === cur);
+  const p = chat?.profile || profile;
+  const f = fieldOf(p);
+  useEffect(() => wr(K(user.uid, 'chats'), chats), [chats]);
+  useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [chat?.msgs.length, busy]);
+  const upsert = (c: Chat) => setChats(l => [c, ...l.filter(x => x.id !== c.id)].slice(0, 30));
+  const run = async (c: Chat) => {
+    setBusy(true); setErr('');
+    try { const t = await gemini(apiKey, sysPrompt(c.profile), c.msgs); upsert({ ...c, msgs: [...c.msgs, { role: 'model', text: t }], at: Date.now() }); }
+    catch (e) { setErr(msg(e)); } finally { setBusy(false); }
+  };
+  const send = () => {
+    const text = input.trim();
+    if (!text || busy) return;
+    const next: Chat = { id: chat?.id || crypto.randomUUID(), title: chat?.title || text.slice(0, 48), profile: p, msgs: [...(chat?.msgs || []), { role: 'user', text }], at: Date.now() };
+    upsert(next); setCur(next.id); setInput(''); run(next);
+  };
+  const tasks = [...f.tasks, ...COMMON];
+  return <div className="app">
+    <aside className={`side ${menu ? 'show' : ''}`}>
+      <div className="brand"><span className="mark"><Sparkles size={18} /></span><b>Trợ lý số 2026</b><button className="ico close" onClick={() => setMenu(false)}><X size={18} /></button></div>
+      <button className="btn pri full" onClick={() => { setCur(null); setErr(''); setMenu(false); }}><Plus size={16} /> Cuộc trò chuyện mới</button>
+      <div className="list">{chats.map(c => <div key={c.id} className={`item ${c.id === cur ? 'on' : ''}`}><button onClick={() => { setCur(c.id); setErr(''); setMenu(false); }}>{c.title}</button><button className="ico" title="Xóa" onClick={() => { setChats(l => l.filter(x => x.id !== c.id)); if (cur === c.id) setCur(null); }}><Trash2 size={14} /></button></div>)}</div>
+      <div className="foot">
+        <div className="who"><b>{user.displayName || user.email}</b><span>{fieldOf(profile).name} · {profile.level}</span></div>
+        <button onClick={props.onProfile}>Đổi lĩnh vực</button><button onClick={props.onKey}>Đổi API key</button>
+        <button onClick={() => { if (confirm('Xóa toàn bộ lịch sử, hồ sơ và API key trên thiết bị này?')) props.onWipe(); }}>Xóa dữ liệu trên thiết bị</button>
+        <button onClick={props.onLogout}>Đăng xuất</button>
+      </div>
+    </aside>
+    {menu && <div className="scrim" onClick={() => setMenu(false)} />}
+    <main className="main">
+      <header className="head"><button className="ico mob" onClick={() => setMenu(true)}><Menu size={20} /></button><div><b>{f.name}</b><span>{p.level}</span></div></header>
+      <div className="msgs">
+        {!chat && <div className="welcome">
+          <h2>Hôm nay bạn cần soạn gì?</h2>
+          <p className="muted">Mọi câu trả lời được điều chỉnh theo lĩnh vực {f.name} ở cấp {p.level.toLowerCase()}. Chọn một mẫu hoặc tự nhập yêu cầu.</p>
+          <div className="sugg">{tasks.map(t => <button key={t.t} onClick={() => setInput(t.p)}>{t.t}</button>)}</div>
+        </div>}
+        {chat?.msgs.map((m, i) => <div key={i} className={`bub ${m.role}`}>
+          <div className="txt">{m.text}</div>
+          {m.role === 'model' && <div className="acts"><button onClick={() => { navigator.clipboard.writeText(m.text); setCopied(i); setTimeout(() => setCopied(-1), 1500); }}><Copy size={13} /> {copied === i ? 'Đã sao chép' : 'Sao chép'}</button><button onClick={() => download(m.text, chat.title)}><Download size={13} /> Tải file Word</button></div>}
+        </div>)}
+        {busy && <div className="bub model"><div className="txt muted">Đang soạn...</div></div>}
+        {err && <div className="err">{err} {chat && chat.msgs[chat.msgs.length - 1]?.role === 'user' && <button className="link" onClick={() => run(chat)}>Thử lại</button>}</div>}
+        <div ref={end} />
+      </div>
+      <div className="comp">
+        <div className="box"><textarea rows={3} value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Nhập yêu cầu. Enter để gửi, Shift+Enter xuống dòng." /><button className="btn pri" disabled={busy || !input.trim()} onClick={send}><Send size={16} /></button></div>
+        <small>Không nhập bí mật nhà nước hay dữ liệu cá nhân nhạy cảm. Kiểm tra căn cứ, số liệu, thể thức trước khi ban hành.</small>
+      </div>
+    </main>
+  </div>;
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null), [ready, setReady] = useState(!auth), [err, setErr] = useState('');
+  const [key, setKey] = useState(''), [profile, setProfile] = useState<Profile | null>(null), [loaded, setLoaded] = useState('');
+  useEffect(() => auth ? onAuthStateChanged(auth, u => {
+    const mail = (u?.email || '').toLowerCase();
+    if (u && ALLOWED_DOMAINS.length && !ALLOWED_DOMAINS.some(d => mail.endsWith('@' + d) || mail.endsWith('.' + d))) {
+      setErr('Tài khoản này không thuộc tên miền được phép sử dụng.'); signOut(auth!); setUser(null);
+    } else setUser(u);
+    setReady(true);
+  }) : undefined, []);
+  const uid = user?.uid || '';
+  useEffect(() => {
+    setKey(uid ? localStorage.getItem(K(uid, 'key')) ?? sessionStorage.getItem(K(uid, 'key')) ?? '' : '');
+    setProfile(uid ? rd<Profile | null>(K(uid, 'profile'), null) : null);
+    setLoaded(uid);
+  }, [uid]);
+  const login = async () => { setErr(''); if (!auth) return; try { await signInWithPopup(auth, googleProvider); } catch (e) { setErr('Đăng nhập chưa thành công: ' + msg(e)); } };
+  const logout = async () => { if (auth) await signOut(auth); };
+  const dropKey = () => { localStorage.removeItem(K(uid, 'key')); sessionStorage.removeItem(K(uid, 'key')); setKey(''); };
+  if (!ready || (user && loaded !== uid)) return <div className="center muted">Đang tải...</div>;
+  if (!user) return <Login err={err} onLogin={login} />;
+  if (!key) return <KeyStep onLogout={logout} onSave={(k, r) => { (r ? localStorage : sessionStorage).setItem(K(uid, 'key'), k); setKey(k); }} />;
+  if (!profile) return <ProfileStep initial={rd<Profile | null>(K(uid, 'profile'), null)} onSave={p => { wr(K(uid, 'profile'), p); setProfile(p); }} />;
+  return <Workspace key={uid} user={user} apiKey={key} profile={profile} onKey={dropKey} onProfile={() => setProfile(null)} onLogout={logout}
+    onWipe={() => { ['chats', 'profile'].forEach(n => localStorage.removeItem(K(uid, n))); dropKey(); setProfile(null); }} />;
 }
