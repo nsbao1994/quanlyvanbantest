@@ -107,9 +107,9 @@ const download = (text: string, name: string) => {
   saveBlob(new Blob(['\ufeff', html], { type: 'application/msword' }), name, 'doc');
 };
 
-const structure = async (key: string, text: string): Promise<Spec> => {
+const structure = async (key: string, text: string, att?: Att[]): Promise<Spec> => {
   const sys = 'Chuyển văn bản hành chính sau thành JSON, không thêm hay bớt nội dung. Trường: kind (cong_van|to_trinh|bao_cao|thong_bao|bien_ban|ke_hoach|khac); title (tên loại văn bản viết hoa như TỜ TRÌNH, BÁO CÁO, THÔNG BÁO, BIÊN BẢN, KẾ HOẠCH; công văn để chuỗi rỗng); subject (trích yếu: công văn bắt đầu bằng "V/v", loại khác là tên nội dung); body (mảng các đoạn văn, bỏ quốc hiệu, tên cơ quan, số ký hiệu, ngày tháng, nơi nhận, chữ ký nếu có); recipients (mảng nơi nhận dạng "- ...", rỗng nếu không có). Chỗ thiếu thông tin giữ nguyên [CẦN BỔ SUNG]. Chỉ trả về JSON.';
-  const d = JSON.parse((await gemini(key, sys, [{ role: 'user', text, att: files.length ? files : undefined }], true)).replace(/```json|```/g, '').trim());
+  const d = JSON.parse((await gemini(key, sys, [{ role: 'user', text, att: att?.length ? att : undefined }], true)).replace(/```json|```/g, '').trim());
   return { kind: d.kind || 'khac', title: d.title || '', subject: d.subject || '', body: Array.isArray(d.body) ? d.body : [text], recipients: Array.isArray(d.recipients) ? d.recipients : [] };
 };
 
@@ -210,10 +210,10 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
     rec.current = r; r.start(); setMic(true);
   };
   const speak = (t: string) => { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(t), { lang: 'vi-VN' })); };
-  const exportDoc = async (m: Msg, i: number) => {
+ const exportDoc = async (m: Msg, i: number) => {
     const name = chat?.title || 'van-ban';
     setErr(''); setExp(i);
-    try { saveBlob(await buildDocx(await structure(apiKey, m.text), p), name, 'docx'); }
+    try { saveBlob(await buildDocx(await structure(apiKey, m.text, m.att), p), name, 'docx'); }
     catch (e) { setErr('Chưa tạo được file chuẩn (' + msg(e) + '). Đã tải bản chữ thường.'); download(m.text, name); }
     finally { setExp(-1); }
   };
