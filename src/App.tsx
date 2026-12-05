@@ -13,7 +13,8 @@ const ALLOWED_DOMAINS: string[] = [];
 const MODELS = ['gemini-3.8-flash', 'gemini-3.8-flash-lite'];
 const KEY_URL = 'https://aistudio.google.com/app/apikey';
 const MAX_FILES = 10;
-
+const shouldAutoRetry = (errText: string) =>
+  /high demand|overloaded|quota|429|503|UNAVAILABLE|RESOURCE_EXHAUSTED|temporarily|Failed to fetch|NetworkError/i.test(errText);
 type Profile = { fieldId: string; custom: string; level: string; note: string; org: string; parent: string; place: string; abbr: string; signer: string };
 type Att = { name: string; mime: string; data?: string; text?: string };
 type Msg = { role: 'user' | 'model'; text: string; att?: Att[] };
@@ -233,18 +234,37 @@ function Workspace(props: { user: User; apiKey: string; profile: Profile; onKey:
   const upsert = (c: Chat) => setChats(l => [c, ...l.filter(x => x.id !== c.id)].slice(0, 30));
 
   const run = async (c: Chat) => {
-    setBusy(true); setErr('');
+  setBusy(true);
+  setErr('');
+  const maxAutoTries = 4;
+
+  for (let attempt = 1; attempt <= maxAutoTries; attempt++) {
     try {
+      if (attempt > 1) {
+        setErr(`Mô hình đang có lượng truy cập cao, đang tự động thử lại (lần ${attempt}/${maxAutoTries})...`);
+      }
       const t = await gemini(apiKey, sysPrompt(c.profile), c.msgs);
+      setErr('');
       upsert({ ...c, msgs: [...c.msgs, { role: 'model', text: t }], at: Date.now() });
-    } catch (e) {
-      const m = msg(e);
-      setErr(m);
-      setNotice({ type: 'err', text: m });
-    } finally {
       setBusy(false);
+      return;
+    } catch (e) {
+      const rawMsg = e instanceof Error ? e.message : String(e);
+      const friendly = msg(e);
+
+      if (attempt < maxAutoTries && shouldAutoRetry(rawMsg)) {
+        // Giãn cách tăng dần: 2s, 4s, 6s để máy chủ kịp hạ tải
+        await sleep(attempt * 2000);
+        continue;
+      }
+
+      setErr(friendly);
+      setNotice({ type: 'err', text: friendly });
+      setBusy(false);
+      return;
     }
-  };
+  }
+};
 
   const send = () => {
     const text = input.trim() || (files.length ? 'Hãy tổng hợp các tài liệu đính kèm và nêu các điểm quan trọng.' : '');
